@@ -24,6 +24,12 @@ npm run preview
 
 Opening `index.html` directly from the file system will not work. The PDF reader loads a worker, which needs a local server.
 
+## Publish on GitHub Pages
+
+The site is static: `npm run build` writes plain files to `dist/`, and asset paths are relative, so it works from any address, including `https://<user>.github.io/<repo>/`.
+
+`.github/workflows/pages.yml` tests, builds, and publishes the site on every push to `main`. In the GitHub repository, open **Settings → Pages** and set **Source** to **GitHub Actions** once. After the next push to `main`, or a manual run from the **Actions** tab, the site is live at `https://<user>.github.io/<repo>/`.
+
 Sample files are in `samples/` if you want something to try immediately:
 
 - `samples/design-demo.pptx` has a theme, pictures, shapes, a table, a chart, speaker notes, and three sections. It is built by `scripts/make-design-sample.py`, which needs Python and `python-pptx`. The site itself doesn't use Python.
@@ -34,7 +40,8 @@ Sample files are in `samples/` if you want something to try immediately:
 - See each slide as it is read: backgrounds, pictures, shapes, tables, and charts are drawn in the page, and the spoken word lights up on the slide itself. The slide list on the left shows thumbnails.
 - Jump to any section or slide with the **Jump to** menu, or click a thumbnail. Sections come from the deck's PowerPoint sections. For a PDF, the menu lists the document's bookmarks when it has them. If you jump while reading, reading carries on from the new slide.
 - Use **Full screen** to show just the slide. The controls and keys still work.
-- Pick a voice. A local voice in your language is selected when the browser has one. Online voices are labeled, because the browser may send the spoken words to that voice's provider. The file itself is still not uploaded.
+- Pick from the five most natural-sounding voices your browser offers in your language. Samantha is always in the list, and selected first, when your system has her (macOS and iOS do). Novelty voices such as Zarvox or Bad News are left out, and duplicates are merged. Online voices are labeled, because the browser may send the spoken words to that voice's provider. The file itself is still not uploaded.
+- Press **Try the demo deck** on the start page to open `samples/design-demo.pptx` without picking a file.
 - Play, pause, resume, and stop.
 - Move with Previous and Next, or with the left and right arrow keys. Space plays or pauses.
 - Change the reading speed. The highlight stays on the word you were hearing.

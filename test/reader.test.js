@@ -17,7 +17,7 @@ import {
   wordIndexForChar,
 } from '../src/timing.js';
 import { classifyFile } from '../src/validate.js';
-import { preferredVoice, rankVoices } from '../src/voices.js';
+import { defaultVoice, pickVoices } from '../src/voices.js';
 
 const parseXml = (xml) => new DOMParser().parseFromString(xml, 'application/xml');
 
@@ -210,15 +210,28 @@ test('sample pdf is a real PDF document', () => {
   assert.match(text, /Empty pages are skipped/);
 });
 
-test('a local voice in the reader language beats a remote natural voice', () => {
+test('the voice list keeps the five most natural voices and always Samantha', () => {
+  const voice = (name, lang = 'en-US', localService = true) => ({ name, lang, localService });
   const voices = [
-    { name: 'Google US English', lang: 'en-US', localService: false, default: true },
-    { name: 'Microsoft Aria Online (Natural)', lang: 'en-US', localService: false },
-    { name: 'Samantha', lang: 'en-US', localService: true },
-    { name: 'Daniel', lang: 'en-GB', localService: true },
-    { name: 'Microsoft Andrew - English (United States) (Natural)', lang: 'en-US', localService: true },
+    voice('Zarvox'), voice('Bad News'), voice('Fred'), voice('Albert'),
+    voice('Microsoft Aria Online (Natural) - English (United States)', 'en-US', false),
+    voice('Microsoft Jenny Online (Natural) - English (United States)', 'en-US', false),
+    voice('Microsoft Guy Online (Natural) - English (United States)', 'en-US', false),
+    voice('Ava (Premium)'), voice('Evan (Enhanced)'), voice('Google US English', 'en-US', false),
+    voice('Samantha'), voice('Daniel', 'en-GB'), voice('Amélie', 'fr-CA'),
   ];
-  assert.equal(preferredVoice(voices, 'en-US').name, 'Microsoft Andrew - English (United States) (Natural)');
-  const ranked = rankVoices(voices, 'en-GB');
-  assert.equal(ranked[0].name, 'Daniel');
+  const picked = pickVoices(voices, 'en-US');
+  const names = picked.map((v) => v.name);
+  assert.equal(picked.length, 5);
+  assert.ok(names.includes('Samantha'));
+  assert.equal(defaultVoice(picked).name, 'Samantha');
+  assert.ok(names.every((name) => !/Zarvox|Bad News|Fred|Albert|Amélie/.test(name)));
+  assert.ok(names.includes('Microsoft Aria Online (Natural) - English (United States)'));
+
+  const noSamantha = pickVoices(voices.filter((v) => v.name !== 'Samantha'), 'en-US');
+  assert.equal(noSamantha.length, 5);
+  assert.match(defaultVoice(noSamantha).name, /\(Natural\)/);
+
+  const twice = pickVoices([voice('Samantha'), voice('Samantha'), voice('Karen', 'en-AU')], 'en-US');
+  assert.deepEqual(twice.map((v) => v.name), ['Samantha', 'Karen']);
 });

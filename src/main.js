@@ -2,13 +2,15 @@ import './styles.css';
 import { createEngine } from './engine.js';
 import { rectToViewport } from './pdf-text.js';
 import { classifyFile } from './validate.js';
-import { preferredVoice, rankVoices, voiceLabel } from './voices.js';
+import { defaultVoice, pickVoices, voiceLabel } from './voices.js';
+import demoDeckUrl from '../samples/design-demo.pptx?url';
 
 const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
 const THUMB_WIDTH = 168;
 
 const els = {
   drop: document.querySelector('#drop'),
+  demo: document.querySelector('#demo'),
   file: document.querySelector('#file'),
   message: document.querySelector('#message'),
   reader: document.querySelector('#reader'),
@@ -169,9 +171,9 @@ function applyVoice({ restart = false } = {}) {
   if (!voice) {
     els.voiceNote.textContent = 'Using the browser default voice.';
   } else if (voice.localService) {
-    els.voiceNote.textContent = 'This voice is on this computer. The file and the speech stay here.';
+    els.voiceNote.textContent = 'This voice runs on your device, so the speech stays here too.';
   } else {
-    els.voiceNote.textContent = 'This voice is online. Your browser may send the spoken words to the voice provider. The file stays on this computer.';
+    els.voiceNote.textContent = 'Online voice: your browser may send the spoken words to its provider. Your file stays here.';
   }
   if (restart && ui.transport === 'playing') {
     const from = ui.word >= 0 ? ui.word : 0;
@@ -187,7 +189,7 @@ function populateVoices() {
     return;
   }
   const lang = navigator.language || 'en-US';
-  const voices = rankVoices(window.speechSynthesis.getVoices(), lang);
+  const voices = pickVoices(window.speechSynthesis.getVoices(), lang);
   const previous = els.voice.value;
   els.voice.replaceChildren();
   if (!voices.length) {
@@ -199,7 +201,7 @@ function populateVoices() {
     els.voice.append(new Option(voiceLabel(voice), voiceKey(voice)));
   }
   const keep = voices.find((voice) => voiceKey(voice) === previous);
-  const chosen = keep || preferredVoice(voices, lang);
+  const chosen = keep || defaultVoice(voices);
   if (chosen) els.voice.value = voiceKey(chosen);
   applyVoice({ restart: Boolean(previous && previous !== els.voice.value && ui.transport === 'playing') });
 }
@@ -240,6 +242,7 @@ function updateChrome() {
   els.next.disabled = !deck || ui.index >= deck.slides.length - 1;
   els.rate.disabled = !deck;
   els.jump.disabled = !deck;
+  els.toolbar.dataset.state = playing ? 'playing' : paused ? 'paused' : 'idle';
   if (!deck || !slide) {
     els.fileName.textContent = '';
     els.status.textContent = '';
@@ -368,7 +371,8 @@ function availableStage() {
   // Measured from the top of the page, so the slide fits on first view and doesn't resize while scrolling.
   const top = wrap.getBoundingClientRect().top + window.scrollY;
   const pad = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-  const h = Math.max(240, window.innerHeight - top - pad - 16);
+  const dock = els.toolbar.parentElement === wrap.parentElement ? els.toolbar.offsetHeight + 12 : 0;
+  const h = Math.max(220, window.innerHeight - top - pad - dock - 16);
   return { w: Math.max(200, w), h };
 }
 
@@ -610,7 +614,7 @@ function buildWorkspace(deck) {
   reading.setAttribute('aria-label', 'Text being read');
   parts.reading = reading;
 
-  main.append(wrap, reading);
+  main.append(wrap, els.toolbar, reading);
   workspace.append(nav, main);
   return parts;
 }
@@ -671,7 +675,6 @@ function settle(deck) {
   ui.stageSize = deck.kind === 'pptx' && ui.renderer ? { w: ui.renderer.width, h: ui.renderer.height } : null;
   engine.load(current()?.words || []);
   els.reader.hidden = false;
-  els.drop.classList.add('is-compact');
   document.body.classList.add('has-deck');
   fillJumpMenu(deck);
   ui.parts = buildWorkspace(deck);
@@ -859,21 +862,38 @@ els.drop.addEventListener('dragleave', () => {
   els.drop.classList.remove('is-hot');
 });
 
-els.drop.addEventListener('drop', (event) => {
+window.addEventListener('dragover', (event) => {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  document.body.classList.add('is-dragging');
+});
+
+window.addEventListener('dragleave', (event) => {
+  if (!event.relatedTarget) document.body.classList.remove('is-dragging');
+});
+
+window.addEventListener('drop', (event) => {
   if (!hasFiles(event)) return;
   event.preventDefault();
   els.drop.classList.remove('is-hot');
+  document.body.classList.remove('is-dragging');
   const { files } = event.dataTransfer;
   if (files.length > 1) setMessage('Opening the first file only.', 'info');
   openFile(files[0]);
 });
 
-window.addEventListener('dragover', (event) => {
-  if (hasFiles(event)) event.preventDefault();
-});
-
-window.addEventListener('drop', (event) => {
-  if (hasFiles(event)) event.preventDefault();
+els.demo.addEventListener('click', async () => {
+  els.demo.disabled = true;
+  try {
+    const response = await fetch(demoDeckUrl);
+    if (!response.ok) throw new Error(String(response.status));
+    const blob = await response.blob();
+    await openFile(new File([blob], 'design-demo.pptx', { type: blob.type }));
+  } catch {
+    setMessage('Couldn’t load the demo deck.', 'error');
+  } finally {
+    els.demo.disabled = false;
+  }
 });
 
 els.play.addEventListener('click', playFromStart);
@@ -942,9 +962,7 @@ function refit() {
 }
 window.addEventListener('resize', refit);
 
-new ResizeObserver(() => {
-  document.documentElement.style.setProperty('--bar-h', `${els.toolbar.getBoundingClientRect().height}px`);
-}).observe(els.toolbar);
+new ResizeObserver(() => fitStage()).observe(els.toolbar);
 
 if (canSpeak) {
   populateVoices();
