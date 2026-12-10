@@ -41,7 +41,7 @@ Sample files are in `samples/` if you want something to try immediately:
 - Jump to any section or slide with the **Jump to** menu, or click a thumbnail. Sections come from the deck's PowerPoint sections. For a PDF, the menu lists the document's bookmarks when it has them. If you jump while reading, reading carries on from the new slide.
 - Use **Full screen** to show just the slide. The controls and keys still work.
 - Pick from the five most natural-sounding voices your browser offers in your language. Samantha is always in the list, and selected first, when your system has her (macOS and iOS do). Novelty voices such as Zarvox or Bad News are left out, and duplicates are merged. Online voices are labeled, because the browser may send the spoken words to that voice's provider. The file itself is still not uploaded.
-- Press **Try the demo deck** on the start page to open `samples/design-demo.pptx` without picking a file.
+- Choose **Open the sample deck** on the start page to open `samples/design-demo.pptx` without picking a file.
 - Play, pause, resume, and stop.
 - Move with Previous and Next, or with the left and right arrow keys. Space plays or pauses.
 - Change the reading speed. The highlight stays on the word you were hearing.

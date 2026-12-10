@@ -105,6 +105,6 @@ function languageName(lang) {
 export function voiceLabel(voice) {
   const name = (baseName(voice) || voice.name).replace(/^Google (US|UK) English\b/, 'Google');
   const language = languageName(voice.lang);
-  const where = voice.localService ? '' : ' · online';
-  return `${name}${language ? ` — ${language}` : ''}${where}`;
+  const details = [language, voice.localService ? '' : 'online'].filter(Boolean).join(', ');
+  return details ? `${name} (${details})` : name;
 }

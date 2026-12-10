@@ -1,3 +1,5 @@
+import '@fontsource/atkinson-hyperlegible/latin-400.css';
+import '@fontsource/atkinson-hyperlegible/latin-700.css';
 import './styles.css';
 import { createEngine } from './engine.js';
 import { rectToViewport } from './pdf-text.js';
@@ -249,9 +251,9 @@ function updateChrome() {
     return;
   }
   const name = deck.kind === 'pdf' ? 'Page' : 'Slide';
-  const mode = playing ? 'Playing' : paused ? 'Paused' : ui.finished ? 'Finished' : 'Ready';
+  const mode = playing ? 'playing' : paused ? 'paused' : ui.finished ? 'finished' : '';
   els.fileName.textContent = deck.name;
-  els.status.textContent = `${name} ${slide.number} of ${deck.slides.length} · ${mode}`;
+  els.status.textContent = `${name} ${slide.number} of ${deck.slides.length}${mode ? `, ${mode}` : ''}`;
   els.prev.setAttribute('aria-label', `Previous ${name.toLowerCase()}`);
   els.next.setAttribute('aria-label', `Next ${name.toLowerCase()}`);
   const noun = deck.kind === 'pdf' ? 'pages' : 'slides';

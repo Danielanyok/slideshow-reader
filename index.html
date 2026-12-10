@@ -3,11 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#4f46e5" />
+    <meta name="theme-color" content="#f6f4ef" />
     <title>Slideshow Reader</title>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Crect x='7' y='9' width='13' height='14' rx='2' fill='none' stroke='white' stroke-width='2'/%3E%3Cpath d='M23 12.5c1.6.9 2.5 2.1 2.5 3.5s-.9 2.6-2.5 3.5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%231a1a1a'/%3E%3Crect x='6' y='13' width='20' height='8' fill='%23ffd84a'/%3E%3Cpath d='M7 9h18M7 25h12' stroke='white' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E"
     />
     <meta
       name="description"
@@ -19,10 +19,7 @@
 
     <header class="app-bar">
       <a class="brand" href="./" aria-label="Slideshow Reader home">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="12" height="14" rx="2" /><path d="M18.5 8.5c1.4.9 2.2 2.1 2.2 3.5s-.8 2.6-2.2 3.5" /></svg>
-        </span>
-        <span class="brand-name">Slideshow Reader</span>
+        <span class="brand-name">Slideshow <mark>Reader</mark></span>
       </a>
       <p id="file-name" class="file-chip"></p>
       <label class="open-btn" for="file">
@@ -33,41 +30,30 @@
 
     <main>
       <section class="hero" aria-labelledby="hero-title">
-        <p class="eyebrow">PowerPoint and PDF, read aloud</p>
-        <h1 id="hero-title">Watch your slides.<br /><span>Hear every word.</span></h1>
-        <p class="lede">Open a deck and it plays like a slideshow, with a natural voice reading along and each word lighting up as it’s spoken.</p>
+        <div class="hero-copy">
+          <h1 id="hero-title">Have your slides <mark>read to you</mark></h1>
+          <p class="lede">Open a PowerPoint or PDF file. The slides play in order, a voice reads the text, and each word is marked as it’s spoken.</p>
 
-        <label class="drop" id="drop">
-          <input
-            id="file"
-            type="file"
-            accept=".pptx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation"
-          />
-          <span class="drop-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" /></svg>
-          </span>
-          <span class="drop-title">Drop a .pptx or .pdf here</span>
-          <span class="drop-hint">or <u>browse your files</u>. Nothing is uploaded.</span>
-        </label>
-        <button type="button" class="demo-btn" id="demo">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" /></svg>
-          Try the demo deck
-        </button>
+          <label class="drop" id="drop">
+            <input
+              id="file"
+              type="file"
+              accept=".pptx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            />
+            <span class="drop-title">Drop a .pptx or .pdf file here, or <u>choose one</u></span>
+            <span class="drop-hint">The file is opened in this browser. It isn’t uploaded anywhere.</span>
+          </label>
+          <p class="demo-line">No file handy? <button type="button" class="link-btn" id="demo">Open the sample deck</button></p>
 
-        <ul class="features">
-          <li>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></svg>
-            <div><strong>Private by design</strong><span>Your file is opened in this browser and never leaves it.</span></div>
-          </li>
-          <li>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5zM16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" /></svg>
-            <div><strong>Five natural voices</strong><span>The most lifelike voices on your device, including Samantha.</span></div>
-          </li>
-          <li>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h9M4 17h12" /><rect x="14.5" y="9.5" width="6" height="5" rx="1.2" /></svg>
-            <div><strong>Follow along</strong><span>Real slides with pictures and charts, and the spoken word highlighted.</span></div>
-          </li>
-        </ul>
+          <ul class="facts">
+            <li>Reads titles, bullet points, tables and speaker notes</li>
+            <li>Jump straight to any section or slide</li>
+            <li>Pick from five voices, including Samantha on a Mac</li>
+          </ul>
+        </div>
+        <figure class="hero-shot">
+          <img src="./src/assets/player-preview.jpg" width="1200" height="946" alt="A slide being read, with the spoken word highlighted in yellow" />
+        </figure>
       </section>
 
       <p id="message" class="message" role="alert" hidden></p>
@@ -132,8 +118,7 @@
     </main>
 
     <footer class="site-footer">
-      <p>Word-level highlight is most reliable in Chrome, which reports each spoken word as it happens. Other browsers may estimate the highlight, and it can drift.</p>
-      <p>Slides are drawn in the browser, so fonts and some effects (animations, 3D, video) can look different from PowerPoint.</p>
+      <p>Word highlighting is most reliable in Chrome, which reports each word as it’s spoken. Other browsers estimate it, so it can drift. Slides are drawn in the browser, so fonts, animations and video can look different from PowerPoint.</p>
     </footer>
     <script type="module" src="/src/main.js"></script>
   </body>
