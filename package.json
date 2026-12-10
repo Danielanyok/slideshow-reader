@@ -1,0 +1,21 @@
+{
+  "name": "slideshow-reader",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --test",
+    "samples": "node scripts/make-samples.mjs"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "@xmldom/xmldom": "^0.9.8",
+    "vite": "^8.4.2"
+  }
+}
