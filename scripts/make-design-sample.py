@@ -74,9 +74,21 @@ def notes(slide, value):
 
 
 prs = Presentation()
+stretch = Inches(13.333) / prs.slide_width
 prs.slide_width = Inches(13.333)
 prs.slide_height = Inches(7.5)
 W, H = prs.slide_width, prs.slide_height
+# The built-in template is 4:3, so widen its master and layout placeholders to match.
+for master in prs.slide_masters:
+    # Layouts first: one without its own position reads the master's, which must not be widened yet.
+    for part in [*master.slide_layouts, master]:
+        for shape in part.shapes:
+            box = (shape.left, shape.top, shape.width, shape.height)
+            if None in box:
+                continue
+            left, top, width, height = box
+            shape.left, shape.top = Emu(int(left * stretch)), top
+            shape.width, shape.height = Emu(int(width * stretch)), height
 
 # 1. Title slide on a dark background
 s = prs.slides.add_slide(prs.slide_layouts[0])

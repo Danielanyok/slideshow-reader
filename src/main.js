@@ -357,10 +357,13 @@ function setWord(index) {
 function availableStage() {
   const wrap = ui.parts?.wrap;
   if (!wrap) return { w: 800, h: 450 };
-  if (document.fullscreenElement === wrap) {
-    return { w: window.innerWidth - 32, h: window.innerHeight - 32 };
-  }
   const style = getComputedStyle(wrap);
+  if (document.fullscreenElement === wrap) {
+    return {
+      w: wrap.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      h: wrap.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+    };
+  }
   const w = wrap.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   // Measured from the top of the page, so the slide fits on first view and doesn't resize while scrolling.
   const top = wrap.getBoundingClientRect().top + window.scrollY;
