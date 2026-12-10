@@ -10,11 +10,11 @@
     />
     <meta
       name="description"
-      content="Hear a PowerPoint or PDF slideshow read aloud in your browser, with the current word highlighted."
+      content="See a PowerPoint or PDF slideshow and hear it read aloud in your browser, with the current word highlighted."
     />
   </head>
   <body>
-    <a class="skip-link" href="#view">Skip to reading</a>
+    <a class="skip-link" href="#view">Skip to the slides</a>
     <header class="site-header">
       <div class="brand">
         <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
@@ -24,7 +24,7 @@
         </svg>
         <div>
           <h1>Slideshow Reader</h1>
-          <p>Upload a deck and hear it read aloud. The current word is marked as it is spoken. The file never leaves this browser.</p>
+          <p>Open a deck, watch the slides, and hear them read aloud. The current word is marked as it is spoken. The file never leaves this browser.</p>
         </div>
       </div>
     </header>
@@ -44,14 +44,26 @@
       <p id="message" class="message" role="alert" hidden></p>
 
       <section id="reader" class="reader" hidden>
-        <div class="toolbar">
-          <div class="file-line">
-            <p id="file-name" class="file-name"></p>
+        <div class="toolbar" id="toolbar">
+          <div class="bar-row">
+            <div class="transport" role="group" aria-label="Playback">
+              <button type="button" id="play">Play</button>
+              <button type="button" id="pause">Pause</button>
+              <button type="button" id="resume">Resume</button>
+              <button type="button" id="stop">Stop</button>
+              <span class="divider" aria-hidden="true"></span>
+              <button type="button" id="prev">Previous</button>
+              <button type="button" id="next">Next</button>
+            </div>
+            <label class="jump" for="jump">
+              <span class="visually-hidden">Jump to a section or slide</span>
+              <select id="jump"></select>
+            </label>
             <p id="status" class="status" aria-live="polite"></p>
           </div>
-
-          <div class="controls">
-            <label class="field" for="voice">
+          <div class="bar-row bar-row-settings">
+            <p id="file-name" class="file-name"></p>
+            <label class="field voice-field" for="voice">
               <span>Voice</span>
               <select id="voice"></select>
             </label>
@@ -60,30 +72,24 @@
               <input id="rate" type="range" min="0.6" max="1.6" step="0.05" value="1" />
             </label>
           </div>
-          <p id="voice-note" class="voice-note"></p>
-
-          <div class="transport" role="group" aria-label="Playback">
-            <button type="button" id="play">Play</button>
-            <button type="button" id="pause">Pause</button>
-            <button type="button" id="resume">Resume</button>
-            <button type="button" id="stop">Stop</button>
-            <button type="button" id="prev">Previous</button>
-            <button type="button" id="next">Next</button>
+          <div class="bar-row bar-row-notes">
+            <p id="voice-note" class="voice-note"></p>
+            <p class="keys" id="keys">
+              <kbd>Space</kbd> play or pause
+              <kbd>←</kbd> <kbd>→</kbd> change slides
+            </p>
           </div>
-          <p class="keys" id="keys">
-            <kbd>Space</kbd> play or pause
-            <kbd>←</kbd> <kbd>→</kbd> change slides
-          </p>
+          <p id="skip-note" class="skip-note" role="status" hidden></p>
+          <p id="timing-note" class="timing-note" role="status" hidden></p>
         </div>
 
-        <p id="skip-note" class="skip-note" role="status" hidden></p>
-        <p id="timing-note" class="timing-note" role="status" hidden></p>
         <div id="view" class="view" tabindex="-1"></div>
       </section>
     </main>
 
     <footer class="site-footer">
       <p>Word-level highlight is most reliable in Chrome, which reports each spoken word as it happens. Other browsers may estimate the highlight, and it can drift.</p>
+      <p>Slides are drawn in the browser, so fonts and some effects (animations, 3D, video) can look different from PowerPoint.</p>
     </footer>
     <script type="module" src="/src/main.js"></script>
   </body>

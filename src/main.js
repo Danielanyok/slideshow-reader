@@ -5,12 +5,14 @@ import { classifyFile } from './validate.js';
 import { preferredVoice, rankVoices, voiceLabel } from './voices.js';
 
 const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+const THUMB_WIDTH = 168;
 
 const els = {
   drop: document.querySelector('#drop'),
   file: document.querySelector('#file'),
   message: document.querySelector('#message'),
   reader: document.querySelector('#reader'),
+  toolbar: document.querySelector('#toolbar'),
   fileName: document.querySelector('#file-name'),
   status: document.querySelector('#status'),
   voice: document.querySelector('#voice'),
@@ -23,6 +25,7 @@ const els = {
   stop: document.querySelector('#stop'),
   prev: document.querySelector('#prev'),
   next: document.querySelector('#next'),
+  jump: document.querySelector('#jump'),
   keys: document.querySelector('#keys'),
   skip: document.querySelector('#skip-note'),
   timing: document.querySelector('#timing-note'),
@@ -32,15 +35,21 @@ const els = {
 const ui = {
   deck: null,
   pdf: null,
+  renderer: null,
   index: 0,
   word: -1,
   transport: 'idle',
   finished: false,
   viewport: null,
+  stageSize: null,
   renderToken: 0,
   pageTask: null,
   rateTimer: 0,
   openToken: 0,
+  parts: null,
+  thumbObserver: null,
+  thumbQueue: [],
+  thumbBusy: false,
 };
 
 const engine = createEngine({
@@ -50,7 +59,7 @@ const engine = createEngine({
   },
   onDone: () => {
     if (ui.transport !== 'playing') return;
-    const found = locate(ui.index, 1);
+    const found = locate(ui.index, 1, true);
     if (found.edge) {
       ui.transport = 'idle';
       ui.finished = true;
@@ -122,11 +131,17 @@ function showSkip(numbers) {
   els.skip.textContent = `Skipped empty ${label}. Nothing to read there.`;
 }
 
-function locate(fromIndex, direction) {
+function showNote(text) {
+  els.skip.hidden = !text;
+  els.skip.textContent = text || '';
+}
+
+/** Next slide in a direction. While reading, slides with no text are skipped. */
+function locate(fromIndex, direction, skipEmpty) {
   const slides = ui.deck?.slides || [];
   const skipped = [];
   let i = fromIndex + direction;
-  while (i >= 0 && i < slides.length && slides[i].empty) {
+  while (skipEmpty && i >= 0 && i < slides.length && slides[i].empty) {
     skipped.push(slides[i].number);
     i += direction;
   }
@@ -181,13 +196,35 @@ function populateVoices() {
     return;
   }
   for (const voice of voices) {
-    const option = new Option(voiceLabel(voice), voiceKey(voice));
-    els.voice.append(option);
+    els.voice.append(new Option(voiceLabel(voice), voiceKey(voice)));
   }
   const keep = voices.find((voice) => voiceKey(voice) === previous);
   const chosen = keep || preferredVoice(voices, lang);
   if (chosen) els.voice.value = voiceKey(chosen);
   applyVoice({ restart: Boolean(previous && previous !== els.voice.value && ui.transport === 'playing') });
+}
+
+function slideLabel(slide) {
+  const name = ui.deck?.kind === 'pdf' ? 'Page' : 'Slide';
+  return slide.title ? `${slide.number}. ${slide.title}` : `${name} ${slide.number}${slide.empty ? ' (no text)' : ''}`;
+}
+
+function fillJumpMenu(deck) {
+  els.jump.replaceChildren();
+  els.jump.append(new Option('Jump to…', ''));
+  if (deck.sections?.length) {
+    const group = document.createElement('optgroup');
+    group.label = deck.kind === 'pdf' ? 'Bookmarks' : 'Sections';
+    for (const section of deck.sections) {
+      group.append(new Option(`${section.name} (${unit(1)} ${section.start + 1})`, String(section.start)));
+    }
+    els.jump.append(group);
+  }
+  const group = document.createElement('optgroup');
+  group.label = deck.kind === 'pdf' ? 'Pages' : 'Slides';
+  deck.slides.forEach((slide, index) => group.append(new Option(slideLabel(slide), String(index))));
+  els.jump.append(group);
+  els.jump.value = '';
 }
 
 function updateChrome() {
@@ -199,9 +236,10 @@ function updateChrome() {
   els.pause.disabled = !playing;
   els.resume.disabled = !paused || !canSpeak;
   els.stop.disabled = !deck || (!playing && !paused && ui.word < 0);
-  els.prev.disabled = !deck;
-  els.next.disabled = !deck;
+  els.prev.disabled = !deck || ui.index <= 0;
+  els.next.disabled = !deck || ui.index >= deck.slides.length - 1;
   els.rate.disabled = !deck;
+  els.jump.disabled = !deck;
   if (!deck || !slide) {
     els.fileName.textContent = '';
     els.status.textContent = '';
@@ -214,44 +252,62 @@ function updateChrome() {
   els.prev.setAttribute('aria-label', `Previous ${name.toLowerCase()}`);
   els.next.setAttribute('aria-label', `Next ${name.toLowerCase()}`);
   const noun = deck.kind === 'pdf' ? 'pages' : 'slides';
-  els.keys.replaceChildren();
-  const space = document.createElement('kbd');
-  space.textContent = 'Space';
-  const left = document.createElement('kbd');
-  left.textContent = '←';
-  const right = document.createElement('kbd');
-  right.textContent = '→';
-  els.keys.append(space, ' play or pause ', left, ' ', right, ` change ${noun}`);
+  const kbd = (text) => {
+    const node = document.createElement('kbd');
+    node.textContent = text;
+    return node;
+  };
+  els.keys.replaceChildren(kbd('Space'), ' play or pause ', kbd('←'), ' ', kbd('→'), ` change ${noun}`);
+  for (const item of els.view.querySelectorAll('.nav-item')) {
+    const active = Number(item.dataset.index) === ui.index;
+    item.classList.toggle('is-active', active);
+    if (active) item.setAttribute('aria-current', 'true');
+    else item.removeAttribute('aria-current');
+  }
 }
+
+// ---------- reading text ----------
 
 function renderReading(slide) {
   const article = document.createElement('article');
   article.className = 'reading';
   if (slide.empty) {
     const p = document.createElement('p');
-    p.className = 'block';
-    p.textContent = 'Nothing to read on this one.';
+    p.className = 'block block-empty';
+    p.textContent = ui.deck?.kind === 'pdf'
+      ? 'This page has no text to read.'
+      : 'This slide has no text to read.';
     article.append(p);
     return article;
   }
   for (const block of slide.blocks) {
-    const el = document.createElement(block.role === 'title' ? 'h2' : 'p');
-    el.className = `block block-${block.role}`;
+    const node = document.createElement(block.role === 'title' ? 'h2' : 'p');
+    node.className = `block block-${block.role}`;
     for (let i = block.wordStart; i < block.wordEnd; i += 1) {
-      if (i !== block.wordStart) el.append(document.createTextNode(' '));
+      if (i !== block.wordStart) node.append(document.createTextNode(' '));
       const span = document.createElement('span');
       span.className = 'word';
       span.dataset.word = String(i);
       span.textContent = slide.words[i].text;
-      el.append(span);
+      node.append(span);
     }
-    article.append(el);
+    article.append(node);
   }
   return article;
 }
 
+function scrollWithin(container, target) {
+  if (!container || !target) return;
+  const top = target.offsetTop - container.offsetTop;
+  const bottom = top + target.offsetHeight;
+  if (top < container.scrollTop + 8) container.scrollTop = Math.max(0, top - 24);
+  else if (bottom > container.scrollTop + container.clientHeight - 8) container.scrollTop = bottom - container.clientHeight + 24;
+}
+
+// ---------- highlight ----------
+
 function paintPdfHighlight(word) {
-  const layer = document.getElementById('page-highlights');
+  const layer = ui.parts?.highlights;
   if (!layer) return;
   layer.replaceChildren();
   if (!word || !ui.viewport) return;
@@ -268,26 +324,89 @@ function paintPdfHighlight(word) {
   }
 }
 
+function paintSlideHighlight(word) {
+  const stage = ui.parts?.scale;
+  if (!stage) return;
+  for (const node of stage.querySelectorAll('.w.is-speaking')) node.classList.remove('is-speaking');
+  if (!word?.vis) return;
+  for (const node of stage.querySelectorAll(`[data-vis="${CSS.escape(word.vis)}"]`)) node.classList.add('is-speaking');
+}
+
 function setWord(index) {
-  const previous = els.view.querySelector('.word.is-current');
+  const panel = ui.parts?.reading;
+  const previous = panel?.querySelector('.word.is-current');
   if (previous) {
     previous.classList.remove('is-current');
     previous.removeAttribute('aria-current');
   }
   ui.word = index;
-  if (index < 0) {
-    paintPdfHighlight(null);
-    return;
-  }
-  const span = els.view.querySelector(`[data-word="${index}"]`);
+  const word = index >= 0 ? current()?.words[index] : null;
+  if (ui.deck?.kind === 'pdf') paintPdfHighlight(word);
+  else paintSlideHighlight(word);
+  if (index < 0 || !panel) return;
+  const span = panel.querySelector(`[data-word="${index}"]`);
   if (span) {
     span.classList.add('is-current');
     span.setAttribute('aria-current', 'true');
-    span.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    scrollWithin(panel, span);
   }
-  paintPdfHighlight(current()?.words[index]);
-  const mark = document.querySelector('#page-highlights .page-hl');
-  if (mark) mark.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+// ---------- stage ----------
+
+function availableStage() {
+  const wrap = ui.parts?.wrap;
+  if (!wrap) return { w: 800, h: 450 };
+  if (document.fullscreenElement === wrap) {
+    return { w: window.innerWidth - 32, h: window.innerHeight - 32 };
+  }
+  const style = getComputedStyle(wrap);
+  const w = wrap.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  // Measured from the top of the page, so the slide fits on first view and doesn't resize while scrolling.
+  const top = wrap.getBoundingClientRect().top + window.scrollY;
+  const pad = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  const h = Math.max(240, window.innerHeight - top - pad - 16);
+  return { w: Math.max(200, w), h };
+}
+
+function fitStage() {
+  const parts = ui.parts;
+  if (!parts || !ui.stageSize || ui.deck?.kind !== 'pptx') return;
+  const room = availableStage();
+  const fit = Math.min(room.w / ui.stageSize.w, room.h / ui.stageSize.h);
+  parts.scale.style.transform = `scale(${fit})`;
+  parts.fit.style.width = `${ui.stageSize.w * fit}px`;
+  parts.fit.style.height = `${ui.stageSize.h * fit}px`;
+}
+
+async function drawPptxSlide(index) {
+  const token = ++ui.renderToken;
+  const parts = ui.parts;
+  if (!parts || !ui.renderer) return;
+  parts.wrap.classList.add('is-loading');
+  let slideEl;
+  try {
+    slideEl = await ui.renderer.render(index);
+  } catch {
+    slideEl = null;
+  }
+  if (token !== ui.renderToken || parts !== ui.parts) return;
+  parts.wrap.classList.remove('is-loading');
+  parts.scale.replaceChildren();
+  if (!slideEl) {
+    const note = document.createElement('p');
+    note.className = 'page-fallback';
+    note.textContent = 'This slide couldn’t be drawn. Its text below is still read aloud.';
+    parts.scale.append(note);
+    return;
+  }
+  slideEl.setAttribute('role', 'img');
+  slideEl.setAttribute('aria-label', `Slide ${index + 1}${current()?.title ? `: ${current().title}` : ''}`);
+  parts.scale.append(slideEl);
+  const { fitText } = await import('./pptx-render.js');
+  fitText(slideEl);
+  fitStage();
+  if (ui.word >= 0) paintSlideHighlight(current()?.words[ui.word]);
 }
 
 async function drawPage(slide) {
@@ -297,16 +416,15 @@ async function drawPage(slide) {
     ui.pageTask = null;
   }
   ui.viewport = null;
-  const frame = document.getElementById('page-frame');
-  const canvas = document.getElementById('page-canvas');
-  const column = document.getElementById('page-column');
-  if (!frame || !canvas || !ui.pdf || !slide?.pageNumber) return;
+  const parts = ui.parts;
+  if (!parts || !ui.pdf || !slide?.pageNumber) return;
+  const { frame, canvas } = parts;
   try {
     const page = await ui.pdf.getPage(slide.pageNumber);
     if (token !== ui.renderToken) return;
     const base = page.getViewport({ scale: 1 });
-    const width = Math.max(280, column.clientWidth - 32);
-    const scale = width / base.width;
+    const room = availableStage();
+    const scale = Math.min(room.w / base.width, room.h / base.height);
     const viewport = page.getViewport({ scale });
     const outputScale = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.floor(viewport.width * outputScale);
@@ -315,6 +433,8 @@ async function drawPage(slide) {
     canvas.style.height = `${viewport.height}px`;
     frame.style.width = `${viewport.width}px`;
     frame.style.height = `${viewport.height}px`;
+    parts.fit.style.width = `${viewport.width}px`;
+    parts.fit.style.height = `${viewport.height}px`;
     const task = page.render({
       canvas,
       viewport,
@@ -327,7 +447,6 @@ async function drawPage(slide) {
     paintPdfHighlight(ui.word >= 0 ? slide.words[ui.word] : null);
   } catch (error) {
     if (error?.name === 'RenderingCancelledException' || token !== ui.renderToken) return;
-    if (!frame) return;
     const note = document.createElement('p');
     note.className = 'page-fallback';
     note.textContent = 'This page couldn’t be drawn. The extracted text below is still read aloud.';
@@ -335,45 +454,193 @@ async function drawPage(slide) {
   }
 }
 
-function renderView() {
-  const slide = current();
-  ui.viewport = null;
-  els.view.replaceChildren();
-  if (!slide) return;
-  if (ui.deck.kind === 'pdf') {
-    const grid = document.createElement('div');
-    grid.className = 'view-pdf';
-    const pageCol = document.createElement('div');
-    pageCol.className = 'page-column';
-    pageCol.id = 'page-column';
+// ---------- slide list ----------
+
+function pumpThumbs() {
+  if (ui.thumbBusy) return;
+  const job = ui.thumbQueue.shift();
+  if (!job) return;
+  ui.thumbBusy = true;
+  const done = () => {
+    ui.thumbBusy = false;
+    pumpThumbs();
+  };
+  drawThumb(job).then(done, done);
+}
+
+async function drawThumb({ index, holder, deck }) {
+  if (deck !== ui.deck) return;
+  if (deck.kind === 'pptx' && ui.renderer) {
+    const slideEl = await ui.renderer.render(index);
+    if (deck !== ui.deck) return;
+    const scale = (holder.clientWidth || THUMB_WIDTH) / ui.renderer.width;
+    const inner = document.createElement('div');
+    inner.className = 'thumb-scale';
+    inner.style.transform = `scale(${scale})`;
+    inner.append(slideEl);
+    holder.replaceChildren(inner);
+    const { fitText } = await import('./pptx-render.js');
+    fitText(slideEl);
+  } else if (deck.kind === 'pdf' && ui.pdf) {
+    const page = await ui.pdf.getPage(index + 1);
+    if (deck !== ui.deck) return;
+    const base = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: (THUMB_WIDTH * 2) / base.width });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    holder.style.aspectRatio = `${base.width} / ${base.height}`;
+    await page.render({ canvas, viewport }).promise;
+    if (deck !== ui.deck) return;
+    holder.replaceChildren(canvas);
+  }
+}
+
+function buildNav(deck) {
+  const nav = document.createElement('nav');
+  nav.className = 'slide-nav';
+  nav.setAttribute('aria-label', deck.kind === 'pdf' ? 'Pages' : 'Slides');
+  const list = document.createElement('ol');
+  list.className = 'nav-list';
+  const sectionStarts = new Map((deck.kind === 'pptx' ? deck.sections || [] : []).map((section) => [section.start, section.name]));
+  const ratio = deck.kind === 'pptx' && ui.renderer ? `${ui.renderer.width} / ${ui.renderer.height}` : '4 / 3';
+
+  ui.thumbObserver?.disconnect();
+  ui.thumbQueue = [];
+  ui.thumbObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      ui.thumbObserver.unobserve(entry.target);
+      ui.thumbQueue.push({ index: Number(entry.target.dataset.index), holder: entry.target, deck });
+    }
+    ui.thumbQueue.sort((a, b) => Math.abs(a.index - ui.index) - Math.abs(b.index - ui.index));
+    pumpThumbs();
+  }, { root: nav, rootMargin: '200px' });
+
+  deck.slides.forEach((slide, index) => {
+    if (sectionStarts.has(index)) {
+      const heading = document.createElement('li');
+      heading.className = 'nav-section';
+      heading.textContent = sectionStarts.get(index);
+      list.append(heading);
+    }
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'nav-item';
+    button.dataset.index = String(index);
+    const thumb = document.createElement('span');
+    thumb.className = 'thumb';
+    thumb.dataset.index = String(index);
+    thumb.style.aspectRatio = ratio;
+    const label = document.createElement('span');
+    label.className = 'nav-label';
+    const number = document.createElement('span');
+    number.className = 'nav-number';
+    number.textContent = String(slide.number);
+    const title = document.createElement('span');
+    title.className = 'nav-title';
+    title.textContent = slide.title || (slide.empty ? 'No text' : '');
+    label.append(number, title);
+    button.append(thumb, label);
+    button.setAttribute('aria-label', slideLabel(slide));
+    button.addEventListener('click', () => jumpTo(index));
+    li.append(button);
+    list.append(li);
+    ui.thumbObserver.observe(thumb);
+  });
+  nav.append(list);
+  return nav;
+}
+
+function revealActiveNav() {
+  const nav = ui.parts?.nav;
+  const active = nav?.querySelector('.nav-item.is-active');
+  if (!nav || !active) return;
+  if (nav.scrollWidth > nav.clientWidth + 4 && nav.scrollHeight <= nav.clientHeight + 4) {
+    const left = active.offsetLeft - nav.offsetLeft;
+    if (left < nav.scrollLeft || left + active.offsetWidth > nav.scrollLeft + nav.clientWidth) {
+      nav.scrollLeft = Math.max(0, left - 16);
+    }
+    return;
+  }
+  scrollWithin(nav, active);
+}
+
+// ---------- workspace ----------
+
+function buildWorkspace(deck) {
+  const workspace = document.createElement('div');
+  workspace.className = 'workspace';
+  const nav = buildNav(deck);
+  const main = document.createElement('div');
+  main.className = 'main-col';
+
+  const wrap = document.createElement('div');
+  wrap.className = 'stage-wrap';
+  const fit = document.createElement('div');
+  fit.className = 'stage-fit';
+  const scale = document.createElement('div');
+  scale.className = 'stage-scale';
+  fit.append(scale);
+  const full = document.createElement('button');
+  full.type = 'button';
+  full.className = 'fullscreen-btn';
+  full.textContent = 'Full screen';
+  full.addEventListener('click', toggleFullscreen);
+  wrap.append(fit, full);
+
+  const parts = { workspace, nav, wrap, fit, scale, full };
+  if (deck.kind === 'pdf') {
     const frame = document.createElement('div');
     frame.className = 'page-frame';
-    frame.id = 'page-frame';
     const canvas = document.createElement('canvas');
-    canvas.id = 'page-canvas';
-    canvas.setAttribute('aria-label', `Page ${slide.number}`);
-    const layer = document.createElement('div');
-    layer.className = 'page-highlights';
-    layer.id = 'page-highlights';
-    frame.append(canvas, layer);
-    pageCol.append(frame);
-    const textCol = document.createElement('div');
-    textCol.className = 'text-column';
-    textCol.append(renderReading(slide));
+    const highlights = document.createElement('div');
+    highlights.className = 'page-highlights';
+    frame.append(canvas, highlights);
+    scale.append(frame);
+    Object.assign(parts, { frame, canvas, highlights });
+  }
+
+  const reading = document.createElement('section');
+  reading.className = 'reading-panel';
+  reading.setAttribute('aria-label', 'Text being read');
+  parts.reading = reading;
+
+  main.append(wrap, reading);
+  workspace.append(nav, main);
+  return parts;
+}
+
+function renderView() {
+  const slide = current();
+  if (!slide || !ui.parts) return;
+  ui.parts.reading.replaceChildren(renderReading(slide));
+  if (ui.deck.kind === 'pdf') {
     const caption = document.createElement('p');
     caption.className = 'text-caption';
     caption.textContent = 'Extracted text, so highlighting still works when the page text layer is sparse.';
-    textCol.append(caption);
-    grid.append(pageCol, textCol);
-    els.view.append(grid);
+    ui.parts.reading.append(caption);
+    ui.parts.canvas.setAttribute('aria-label', `Page ${slide.number}`);
     drawPage(slide);
   } else {
-    const card = document.createElement('div');
-    card.className = 'slide-card';
-    card.append(renderReading(slide));
-    els.view.append(card);
+    drawPptxSlide(ui.index);
   }
+  ui.parts.reading.scrollTop = 0;
+  updateChrome();
+  revealActiveNav();
   if (ui.word >= 0) setWord(ui.word);
+}
+
+async function toggleFullscreen() {
+  const wrap = ui.parts?.wrap;
+  if (!wrap) return;
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await wrap.requestFullscreen();
+  } catch {
+    setMessage('Full screen isn’t available here.', 'info');
+  }
 }
 
 function showSlide(index, { play, skipped }) {
@@ -393,45 +660,46 @@ function showSlide(index, { play, skipped }) {
 }
 
 function settle(deck) {
-  const skipped = [];
-  let index = 0;
-  while (index < deck.slides.length && deck.slides[index].empty) {
-    skipped.push(deck.slides[index].number);
-    index += 1;
-  }
-  const anyText = index < deck.slides.length;
   ui.deck = deck;
-  ui.index = anyText ? index : 0;
+  ui.index = 0;
   ui.word = -1;
   ui.transport = 'idle';
   ui.finished = false;
+  ui.stageSize = deck.kind === 'pptx' && ui.renderer ? { w: ui.renderer.width, h: ui.renderer.height } : null;
   engine.load(current()?.words || []);
   els.reader.hidden = false;
   els.drop.classList.add('is-compact');
-  renderView();
-  if (!anyText) {
-    showSkip([]);
+  document.body.classList.add('has-deck');
+  fillJumpMenu(deck);
+  ui.parts = buildWorkspace(deck);
+  els.view.replaceChildren(ui.parts.workspace);
+  showSkip([]);
+  if (deck.slides.every((slide) => slide.empty)) {
     const why = deck.kind === 'pdf'
       ? 'No selectable text was found. Scanned pages and text baked into pictures can’t be read.'
       : 'No readable text was found. Text that is baked into pictures isn’t read.';
     setMessage(why, 'error');
   } else {
-    showSkip(skipped);
     setMessage('', null);
   }
-  updateChrome();
-  els.view.focus();
+  renderView();
+  els.view.focus({ preventScroll: true });
 }
 
-async function closePdf() {
+async function closeDeck() {
   if (ui.pageTask) {
     try { ui.pageTask.cancel(); } catch { /* ignore */ }
     ui.pageTask = null;
   }
+  ui.thumbObserver?.disconnect();
+  ui.thumbObserver = null;
+  ui.thumbQueue = [];
   if (ui.pdf) {
     try { await ui.pdf.destroy(); } catch { /* ignore */ }
     ui.pdf = null;
   }
+  ui.renderer?.destroy();
+  ui.renderer = null;
 }
 
 async function openFile(file) {
@@ -446,6 +714,7 @@ async function openFile(file) {
   setMessage(`Opening ${file.name}…`, 'info');
   els.timing.hidden = true;
   let nextPdf = null;
+  let nextRenderer = null;
   try {
     const buffer = await file.arrayBuffer();
     if (token !== ui.openToken) return;
@@ -456,42 +725,47 @@ async function openFile(file) {
         if (token === ui.openToken) setMessage(`Reading page ${page} of ${total}…`, 'info');
       });
       nextPdf = loaded.doc;
-      deck = { kind: 'pdf', name: file.name, slides: loaded.slides };
+      deck = { kind: 'pdf', name: file.name, slides: loaded.slides, sections: loaded.sections };
     } else {
-      const { extractPptx } = await import('./pptx.js');
+      const [{ extractPptx }, { createPptxRenderer }] = await Promise.all([import('./pptx.js'), import('./pptx-render.js')]);
       const loaded = await extractPptx(buffer);
-      deck = { kind: 'pptx', name: file.name, slides: loaded.slides };
+      nextRenderer = await createPptxRenderer(loaded.pkg);
+      deck = { kind: 'pptx', name: file.name, slides: loaded.slides, sections: loaded.sections };
     }
     if (token !== ui.openToken) {
       try { await nextPdf?.destroy(); } catch { /* ignore */ }
+      nextRenderer?.destroy();
       return;
     }
     engine.stop();
-    await closePdf();
+    if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+    await closeDeck();
     ui.pdf = nextPdf;
+    ui.renderer = nextRenderer;
     settle(deck);
   } catch (error) {
     try { await nextPdf?.destroy(); } catch { /* ignore */ }
+    nextRenderer?.destroy();
     if (token !== ui.openToken) return;
     setMessage(error?.message || 'Couldn’t open that file.', 'error');
   }
 }
 
+// ---------- transport ----------
+
 function playFromStart() {
   const slide = current();
   if (!slide || !canSpeak) return;
   if (slide.empty) {
-    ui.transport = 'playing';
-    engine.stop();
-    const found = locate(ui.index, 1);
+    const found = locate(ui.index, 1, true);
     if (found.edge) {
       ui.transport = 'idle';
       ui.finished = true;
-      showSkip(found.skipped);
+      showSkip([slide.number, ...found.skipped]);
       updateChrome();
       return;
     }
-    showSlide(found.index, { play: true, skipped: found.skipped });
+    showSlide(found.index, { play: true, skipped: [slide.number, ...found.skipped] });
     return;
   }
   ui.finished = false;
@@ -528,7 +802,7 @@ function stop() {
 function move(direction) {
   if (!ui.deck) return;
   const wasPlaying = ui.transport === 'playing';
-  const found = locate(ui.index, direction);
+  const found = locate(ui.index, direction, wasPlaying);
   if (found.edge) {
     if (wasPlaying) {
       engine.stop();
@@ -540,12 +814,27 @@ function move(direction) {
     updateChrome();
     return;
   }
-  if (!wasPlaying) {
-    showSlide(found.index, { play: false, skipped: found.skipped });
+  setMessage('', null);
+  showSlide(found.index, { play: wasPlaying, skipped: found.skipped });
+}
+
+/** Go straight to a slide. Reading carries on from there if it was already playing. */
+function jumpTo(index) {
+  if (!ui.deck || index < 0 || index >= ui.deck.slides.length) return;
+  const wasPlaying = ui.transport === 'playing';
+  setMessage('', null);
+  const target = ui.deck.slides[index];
+  if (wasPlaying && target.empty) {
+    engine.stop();
+    ui.transport = 'idle';
+    showSlide(index, { play: false, skipped: [] });
+    showNote(`${unit(1) === 'page' ? 'Page' : 'Slide'} ${target.number} has no text to read. Press Play to continue from the next one.`);
     return;
   }
-  showSlide(found.index, { play: true, skipped: found.skipped });
+  showSlide(index, { play: wasPlaying, skipped: [] });
 }
+
+// ---------- events ----------
 
 function hasFiles(event) {
   return [...(event.dataTransfer?.types || [])].includes('Files');
@@ -591,6 +880,14 @@ els.stop.addEventListener('click', stop);
 els.prev.addEventListener('click', () => move(-1));
 els.next.addEventListener('click', () => move(1));
 
+els.jump.addEventListener('change', () => {
+  const value = els.jump.value;
+  els.jump.value = '';
+  if (value === '') return;
+  jumpTo(Number(value));
+  els.view.focus({ preventScroll: true });
+});
+
 els.voice.addEventListener('change', () => applyVoice({ restart: true }));
 
 els.rate.addEventListener('input', () => {
@@ -615,23 +912,36 @@ document.addEventListener('keydown', (event) => {
     if (ui.transport === 'playing') pause();
     else if (ui.transport === 'paused') resume();
     else playFromStart();
-  } else if (event.code === 'ArrowRight') {
+  } else if (event.code === 'ArrowRight' || event.code === 'PageDown') {
     event.preventDefault();
     move(1);
-  } else if (event.code === 'ArrowLeft') {
+  } else if (event.code === 'ArrowLeft' || event.code === 'PageUp') {
     event.preventDefault();
     move(-1);
   }
 });
 
+document.addEventListener('fullscreenchange', () => {
+  const full = ui.parts?.full;
+  if (full) full.textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
+  refit();
+});
+
 let resizeTimer = 0;
-window.addEventListener('resize', () => {
+function refit() {
+  fitStage();
   window.clearTimeout(resizeTimer);
   resizeTimer = window.setTimeout(() => {
     const slide = current();
-    if (ui.deck?.kind === 'pdf' && slide && !slide.empty) drawPage(slide);
+    if (ui.deck?.kind === 'pdf' && slide) drawPage(slide);
+    fitStage();
   }, 150);
-});
+}
+window.addEventListener('resize', refit);
+
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--bar-h', `${els.toolbar.getBoundingClientRect().height}px`);
+}).observe(els.toolbar);
 
 if (canSpeak) {
   populateVoices();

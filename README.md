@@ -24,15 +24,25 @@ npm run preview
 
 Opening `index.html` directly from the file system will not work. The PDF reader loads a worker, which needs a local server.
 
-Two small decks are in `samples/` if you want something to try immediately: `samples/welcome.pptx` and `samples/welcome.pdf`. Regenerate them with `npm run samples`.
+Sample files are in `samples/` if you want something to try immediately:
+
+- `samples/design-demo.pptx` has a theme, pictures, shapes, a table, a chart, speaker notes, and three sections. It is built by `scripts/make-design-sample.py`, which needs Python and `python-pptx`. The site itself doesn't use Python.
+- `samples/welcome.pptx` and `samples/welcome.pdf` are small test decks. Regenerate them with `npm run samples`.
 
 ## What you can do
 
+- See each slide as it is read: backgrounds, pictures, shapes, tables, and charts are drawn in the page, and the spoken word lights up on the slide itself. The slide list on the left shows thumbnails.
+- Jump to any section or slide with the **Jump to** menu, or click a thumbnail. Sections come from the deck's PowerPoint sections. For a PDF, the menu lists the document's bookmarks when it has them. If you jump while reading, reading carries on from the new slide.
+- Use **Full screen** to show just the slide. The controls and keys still work.
 - Pick a voice. A local voice in your language is selected when the browser has one. Online voices are labeled, because the browser may send the spoken words to that voice's provider. The file itself is still not uploaded.
 - Play, pause, resume, and stop.
 - Move with Previous and Next, or with the left and right arrow keys. Space plays or pauses.
 - Change the reading speed. The highlight stays on the word you were hearing.
-- Empty slides and empty PDF pages are skipped. A note on the page says so, and reading continues.
+- Empty slides and empty PDF pages are skipped while reading. A note on the page says so, and reading continues. When you move with Previous and Next while stopped, a picture-only slide is still shown so you can look at it.
+
+## How slides are drawn
+
+Slides are drawn in the browser from the file's own layout: the slide master and layout, the theme colors and fonts, positions, fills, outlines, and cropping. Fonts the computer doesn't have are swapped for similar ones, so text can wrap a little differently. Animations, transitions, video, 3D effects, and WordArt effects aren't drawn. Charts are redrawn as simple bar, line, area, or pie charts.
 
 PowerPoint text includes titles, subtitles, body text, tables, grouped text, chart labels, SmartArt labels, and speaker notes. Text that is only a picture is not read. PDF pages are drawn with PDF.js, and the spoken word is marked on the page when the PDF has positions for it. The extracted text is shown beside the page so the highlight still works when that text layer is sparse.
 

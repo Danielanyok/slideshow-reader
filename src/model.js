@@ -5,25 +5,36 @@ function pushTokens(words, blocks, role, tokens) {
     words.push({
       text: token.text,
       rects: token.rects || [],
+      vis: token.vis || null,
       breakAfter: i === tokens.length - 1,
     });
   });
   blocks.push({ role, wordStart, wordEnd: words.length });
 }
 
-/** Turn titled blocks of plain text into a word list the reader and the view share. */
+/**
+ * Turn blocks of paragraph lines into a word list the reader and the views share.
+ * A line keyed "shape#paragraph" gives each word a `vis` id, "shape#paragraph:word",
+ * which the slide renderer puts on the same word. Word numbers count across line breaks.
+ */
 export function slideFromBlocks(textBlocks) {
   const words = [];
   const blocks = [];
   for (const block of textBlocks) {
-    const lines = String(block.text || '').split(/\n+/);
+    const lines = block.lines || [{ text: String(block.text || ''), key: null }];
     for (const line of lines) {
-      const tokens = line
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean)
-        .map((text) => ({ text }));
-      pushTokens(words, blocks, block.role || 'body', tokens);
+      let wordIndex = 0;
+      for (const part of String(line.text || '').split(/\n+/)) {
+        const tokens = part
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((text) => {
+            const vis = line.key ? `${line.key}:${wordIndex}` : null;
+            wordIndex += 1;
+            return { text, vis };
+          });
+        pushTokens(words, blocks, block.role || 'body', tokens);
+      }
     }
   }
   return { words, blocks, empty: words.length === 0 };

@@ -5,6 +5,9 @@ import { buildSamplePdf, buildSamplePptx } from '../scripts/fixtures.mjs';
 import { slideFromBlocks } from '../src/model.js';
 import { itemsToWords, linesFromItems, rectToViewport } from '../src/pdf-text.js';
 import { extractPptx } from '../src/pptx.js';
+import { css, DEFAULT_CLR_MAP, luminance, readClrMap, resolveColorElement } from '../src/pptx-color.js';
+import { isLinePreset, presetPath } from '../src/pptx-geometry.js';
+import { elementChildren } from '../src/xml.js';
 import {
   fallbackMarks,
   isSentenceEnd,
@@ -71,6 +74,57 @@ test('reads titles, body, tables, groups, charts, notes, and skips empty slides'
   assert.equal(wordsOf(deck.slides[2]).includes('Hidden'), false);
   assert.equal(deck.slides[2].blocks[0].role, 'title');
   assert.equal(deck.slides[2].blocks[1].role, 'subtitle');
+});
+
+test('sections come from the section list without adding slides', async () => {
+  const deck = await extractPptx(await buildSamplePptx(), { parseXml });
+  assert.equal(deck.slides.length, 3);
+  assert.deepEqual(deck.sections, [
+    { name: 'Opening', start: 0, slides: [0, 1] },
+    { name: 'Details', start: 2, slides: [2] },
+  ]);
+  assert.equal(deck.pkg.slidePaths.length, 3);
+});
+
+test('each slide word carries the id of the drawn word it lights up', async () => {
+  const deck = await extractPptx(await buildSamplePptx(), { parseXml });
+  const [title, firstBody] = deck.slides[0].words;
+  assert.match(title.vis, /^[\d.]+#0:0$/);
+  assert.match(firstBody.vis, /^[\d.]+#0:0$/);
+  assert.notEqual(title.vis, firstBody.vis);
+  const notes = deck.slides[0].words.filter((word) => !word.vis).map((word) => word.text);
+  assert.deepEqual(notes, ['Notes.', 'Point', 'out', 'that', 'nothing', 'is', 'uploaded.']);
+
+  const slide = slideFromBlocks([{ role: 'body', lines: [{ text: 'One two\nthree', key: '4#1' }] }]);
+  assert.deepEqual(slide.words.map((word) => word.vis), ['4#1:0', '4#1:1', '4#1:2']);
+});
+
+test('theme colors resolve through the color map and modifiers', () => {
+  const doc = parseXml(`<a:root xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+    <a:schemeClr val="tx1"/>
+    <a:schemeClr val="accent1"><a:lumMod val="50000"/></a:schemeClr>
+    <a:srgbClr val="FF0000"><a:alpha val="50000"/></a:srgbClr>
+    <a:schemeClr val="phClr"><a:shade val="50000"/></a:schemeClr>
+  </a:root>`);
+  const [tx, accent, red, placeholder] = elementChildren(doc.documentElement);
+  const theme = { colors: { dk1: '000000', lt1: 'FFFFFF', accent1: '4472C4' } };
+  const dark = { theme, clrMap: readClrMap(null) };
+  const flipped = { theme, clrMap: readClrMap(null, { ...DEFAULT_CLR_MAP, tx1: 'lt1' }) };
+
+  assert.equal(css(resolveColorElement(tx, dark)), 'rgb(0, 0, 0)');
+  assert.equal(css(resolveColorElement(tx, flipped)), 'rgb(255, 255, 255)');
+  assert.ok(luminance(resolveColorElement(accent, dark)) < luminance({ r: 0x44, g: 0x72, b: 0xc4 }));
+  assert.equal(css(resolveColorElement(red, dark)), 'rgba(255, 0, 0, 0.5)');
+  assert.equal(resolveColorElement(placeholder, dark), null);
+  assert.equal(css(resolveColorElement(placeholder, { ...dark, phClr: { r: 200, g: 100, b: 0, a: 1 } })), 'rgb(100, 50, 0)');
+});
+
+test('preset shapes become SVG paths', () => {
+  assert.match(presetPath('rect', 100, 50), /^M\s*0[ ,]0/);
+  assert.ok(presetPath('ellipse', 100, 50).length > 0);
+  assert.ok(presetPath('rightArrow', 100, 50).length > 0);
+  assert.equal(isLinePreset('line'), true);
+  assert.equal(isLinePreset('rect'), false);
 });
 
 test('a zip that is not a presentation is rejected', async () => {

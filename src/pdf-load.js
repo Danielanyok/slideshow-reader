@@ -46,13 +46,38 @@ export async function loadPdf(data, onProgress) {
     const page = await doc.getPage(number);
     const content = await page.getTextContent();
     const lines = linesFromItems(content.items || []);
+    const first = lines[0]?.words.map((word) => word.text).join(' ') || '';
     slides.push({
       number,
       pageNumber: number,
+      title: first.slice(0, 90),
       ...slideFromLines(lines),
     });
   }
-  return { doc, slides };
+  return { doc, slides, sections: await readOutline(doc) };
+}
+
+/** Top-level PDF bookmarks, as jump targets. */
+async function readOutline(doc) {
+  let outline;
+  try {
+    outline = await doc.getOutline();
+  } catch {
+    return [];
+  }
+  const sections = [];
+  for (const item of outline || []) {
+    try {
+      let dest = item.dest;
+      if (typeof dest === 'string') dest = await doc.getDestination(dest);
+      if (!Array.isArray(dest) || !dest[0]) continue;
+      const index = typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0]);
+      if (Number.isInteger(index)) sections.push({ name: item.title || `Page ${index + 1}`, start: index });
+    } catch {
+      // A broken bookmark shouldn't hide the others.
+    }
+  }
+  return sections;
 }
 
 export { pdfjs };

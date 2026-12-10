@@ -1,5 +1,23 @@
 import JSZip from 'jszip';
 import { slideFromBlocks } from './model.js';
+import {
+  attr,
+  child,
+  children,
+  descendants,
+  findSpTree,
+  forEachShape,
+  localName,
+  nearest,
+  paragraphText,
+  parseRels,
+  placeholder,
+  relationshipId,
+  relsPathFor,
+  resolvePath,
+  shapeParagraphs,
+  zipText,
+} from './xml.js';
 
 export class FileReadError extends Error {
   constructor(message) {
@@ -11,156 +29,62 @@ export class FileReadError extends Error {
 const SKIP_PLACEHOLDERS = new Set(['ftr', 'dt', 'sldNum', 'hdr', 'sldImg']);
 const ROLE_RANK = { title: 0, subtitle: 1, body: 2, notes: 3 };
 
-function localName(node) {
-  if (!node) return '';
-  if (node.localName) return node.localName;
-  const name = String(node.nodeName || '');
-  const idx = name.indexOf(':');
-  return idx >= 0 ? name.slice(idx + 1) : name;
+function roleForPlaceholder(ph) {
+  if (!ph) return 'body';
+  const type = ph.type || 'body';
+  if (SKIP_PLACEHOLDERS.has(type)) return null;
+  if (type === 'title' || type === 'ctrTitle') return 'title';
+  if (type === 'subTitle') return 'subtitle';
+  return 'body';
 }
 
-function elementChildren(node) {
-  const out = [];
-  const kids = node?.childNodes || [];
-  for (let i = 0; i < kids.length; i += 1) {
-    if (kids[i].nodeType === 1) out.push(kids[i]);
-  }
-  return out;
+/** Paragraph lines of a shape, each keyed so the renderer can find the same words on the slide. */
+function shapeLines(shape, shapePath) {
+  const lines = [];
+  shapeParagraphs(shape).forEach((p, index) => {
+    const text = paragraphText(p);
+    if (text.trim()) lines.push({ text, key: shapePath == null ? null : `${shapePath}#${index}` });
+  });
+  return lines;
 }
 
-function descendants(root, name) {
-  const out = [];
-  const walk = (node) => {
-    for (const child of elementChildren(node)) {
-      if (localName(child) === name) out.push(child);
-      walk(child);
+function blocksFromTree(root, { keyed }) {
+  const blocks = [];
+  if (!root) return blocks;
+  const visit = (el, kind, shapePath) => {
+    if (kind === 'group') {
+      forEachShape(el, visit, `${shapePath}.`);
+      return;
     }
-  };
-  walk(root);
-  return out;
-}
-
-function nearest(el, name) {
-  let node = el?.parentNode;
-  while (node && node.nodeType === 1) {
-    if (localName(node) === name) return node;
-    node = node.parentNode;
-  }
-  return null;
-}
-
-function attr(el, local) {
-  const attrs = el?.attributes;
-  if (!attrs) return null;
-  for (let i = 0; i < attrs.length; i += 1) {
-    const a = attrs[i];
-    const n = a.localName || a.name || '';
-    if (n === local || n.endsWith(`:${local}`)) return a.value;
-  }
-  return null;
-}
-
-function paragraphText(p) {
-  let out = '';
-  const walk = (node) => {
-    for (const child of elementChildren(node)) {
-      const name = localName(child);
-      if (name === 't') out += child.textContent || '';
-      else if (name === 'br' || name === 'cr') out += '\n';
-      else walk(child);
+    if (kind === 'pic') return;
+    const key = keyed ? shapePath : null;
+    if (kind === 'frame') {
+      if (!descendants(el, 'tbl').length) return;
+      const lines = shapeLines(el, key);
+      if (lines.length) blocks.push({ role: 'body', lines });
+      return;
     }
+    const role = roleForPlaceholder(placeholder(el));
+    if (!role) return;
+    const lines = shapeLines(el, key);
+    if (lines.length) blocks.push({ role, lines });
   };
-  walk(p);
-  return out;
+  forEachShape(root, visit);
+  return blocks;
 }
 
-function paragraphsIn(root) {
+function looseParagraphs(root) {
   const lines = [];
   for (const p of descendants(root, 'p')) {
-    if (nearest(p, 'p')) continue;
-    const text = paragraphText(p).trim();
-    if (text) lines.push(text);
+    if (localName(p.parentNode) === 'p' || nearest(p, 'p')) continue;
+    const text = paragraphText(p);
+    if (text.trim()) lines.push({ text, key: null });
   }
   return lines;
 }
 
-function textFromBodies(root) {
-  const lines = [];
-  for (const body of descendants(root, 'txBody')) {
-    for (const child of elementChildren(body)) {
-      if (localName(child) !== 'p') continue;
-      const text = paragraphText(child).trim();
-      if (text) lines.push(text);
-    }
-  }
-  return lines.join('\n');
-}
-
-function placeholderType(shape) {
-  const ph = descendants(shape, 'ph')[0];
-  if (!ph) return null;
-  return ph.getAttribute('type') || attr(ph, 'type') || 'body';
-}
-
-function roleForPlaceholder(ph) {
-  if (ph == null) return 'body';
-  if (SKIP_PLACEHOLDERS.has(ph)) return null;
-  if (ph === 'title' || ph === 'ctrTitle') return 'title';
-  if (ph === 'subTitle') return 'subtitle';
-  return 'body';
-}
-
-function tableLines(frame) {
-  const lines = [];
-  for (const row of descendants(frame, 'tr')) {
-    if (nearest(row, 'tr')) continue;
-    const cells = [];
-    for (const cell of descendants(row, 'tc')) {
-      if (nearest(cell, 'tr') !== row) continue;
-      const text = textFromBodies(cell).trim();
-      if (text) cells.push(text.replace(/\s+/g, ' '));
-    }
-    if (cells.length) lines.push(cells.join('\n'));
-  }
-  return lines.join('\n');
-}
-
-function walkShapes(node, visit) {
-  for (const child of elementChildren(node)) {
-    const name = localName(child);
-    if (name === 'AlternateContent') {
-      const choice = elementChildren(child).find((el) => localName(el) === 'Choice');
-      const fallback = elementChildren(child).find((el) => localName(el) === 'Fallback');
-      walkShapes(choice || fallback || child, visit);
-      continue;
-    }
-    if (name === 'sp' || name === 'cxnSp') {
-      visit(child, 'shape');
-      continue;
-    }
-    if (name === 'graphicFrame') {
-      visit(child, 'frame');
-      continue;
-    }
-    if (name === 'grpSp' || name === 'spTree') walkShapes(child, visit);
-  }
-}
-
-function blocksFromTree(root) {
-  const blocks = [];
-  if (!root) return blocks;
-  walkShapes(root, (shape, kind) => {
-    if (kind === 'frame') {
-      const table = tableLines(shape);
-      if (table) blocks.push({ role: 'body', text: table });
-      return;
-    }
-    const role = roleForPlaceholder(placeholderType(shape));
-    if (!role) return;
-    const text = textFromBodies(shape).trim();
-    if (text) blocks.push({ role, text });
-  });
-  return blocks;
+function blockText(block) {
+  return block.lines.map((line) => line.text.trim()).join('\n');
 }
 
 function orderBlocks(blocks) {
@@ -173,68 +97,19 @@ function orderBlocks(blocks) {
 function dedupe(blocks) {
   const seen = new Set();
   return blocks.filter((block) => {
-    const key = block.text.trim();
-    if (!key) return false;
+    const text = blockText(block);
+    if (!text) return false;
     if (block.role === 'notes') return true;
-    if (seen.has(key)) return false;
-    seen.add(key);
+    if (seen.has(text)) return false;
+    seen.add(text);
     return true;
   });
 }
 
-function relationshipId(el) {
-  const ns = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-  if (typeof el?.getAttributeNS === 'function') {
-    const value = el.getAttributeNS(ns, 'id');
-    if (value) return value;
-  }
-  const attrs = el?.attributes;
-  if (!attrs) return null;
-  for (let i = 0; i < attrs.length; i += 1) {
-    const a = attrs[i];
-    const name = a.name || '';
-    const local = a.localName || name.split(':').pop();
-    if (local !== 'id') continue;
-    const ns = a.namespaceURI || '';
-    if (name.includes(':') || ns.includes('relationships')) return a.value;
-  }
-  return null;
-}
-
-function findSpTree(doc) {
-  return descendants(doc, 'spTree')[0] || doc.documentElement || doc;
-}
-
-function parseRels(doc) {
-  const map = new Map();
-  if (!doc) return map;
-  for (const rel of descendants(doc, 'Relationship')) {
-    const id = rel.getAttribute('Id') || attr(rel, 'Id');
-    if (!id) continue;
-    map.set(id, {
-      type: rel.getAttribute('Type') || attr(rel, 'Type') || '',
-      target: rel.getAttribute('Target') || attr(rel, 'Target') || '',
-    });
-  }
-  return map;
-}
-
-function relsPathFor(filePath) {
-  const parts = filePath.split('/');
-  const file = parts.pop();
-  return [...parts, '_rels', `${file}.rels`].join('/');
-}
-
-function resolvePath(fromFile, target) {
-  const raw = String(target || '');
-  if (raw.startsWith('/')) return raw.replace(/^\/+/, '');
-  const dir = fromFile.split('/').slice(0, -1);
-  for (const part of String(target || '').split('/')) {
-    if (!part || part === '.') continue;
-    if (part === '..') dir.pop();
-    else dir.push(part);
-  }
-  return dir.join('/');
+function slideTitle(blocks) {
+  const title = blocks.find((block) => block.role === 'title') || blocks.find((block) => block.role !== 'notes');
+  if (!title) return '';
+  return blockText(title).replace(/\s+/g, ' ').trim().slice(0, 90);
 }
 
 function browserParse(xml) {
@@ -246,17 +121,24 @@ function browserParse(xml) {
   return doc;
 }
 
-async function zipText(zip, path) {
-  const file = zip.file(String(path || '').replace(/^\/+/, ''));
-  if (!file) return null;
-  let text = await file.async('string');
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  return text;
+/** PowerPoint sections (Insert ▸ Section) map slide ids onto named groups. */
+function readSections(presentation, slideIdToIndex) {
+  const sections = [];
+  for (const section of descendants(presentation, 'section')) {
+    const name = attr(section, 'name') || 'Untitled section';
+    const indexes = descendants(section, 'sldId')
+      .map((el) => slideIdToIndex.get(el.getAttribute('id') || attr(el, 'id')))
+      .filter((index) => index != null)
+      .sort((a, b) => a - b);
+    if (indexes.length) sections.push({ name, start: indexes[0], slides: indexes });
+  }
+  return sections;
 }
 
 /**
  * Read titles, body text, tables, grouped text, chart and SmartArt labels, and speaker notes.
  * Footer, date, and slide-number placeholders are left out.
+ * The returned package is what the slide renderer draws from.
  */
 export async function extractPptx(data, options = {}) {
   const parseXml = options.parseXml || browserParse;
@@ -283,27 +165,31 @@ export async function extractPptx(data, options = {}) {
     throw new FileReadError('Couldn’t read this PowerPoint file. It may be damaged.');
   }
 
-  const slideIds = descendants(presentation, 'sldId');
+  const slideIds = children(child(presentation.documentElement, 'sldIdLst'), 'sldId');
+  const slideIdToIndex = new Map();
   const slides = [];
+  const slidePaths = [];
 
   for (let i = 0; i < slideIds.length; i += 1) {
+    slideIdToIndex.set(slideIds[i].getAttribute('id') || attr(slideIds[i], 'id'), i);
     const relId = relationshipId(slideIds[i]);
     const rel = relId ? presentationRels.get(relId) : null;
     if (!rel || !/\/slide$/.test(rel.type)) {
-      slides.push({ number: i + 1, ...slideFromBlocks([]) });
+      slidePaths.push(null);
+      slides.push({ number: i + 1, title: '', ...slideFromBlocks([]) });
       continue;
     }
     const slidePath = resolvePath('ppt/presentation.xml', rel.target);
+    slidePaths.push(slidePath);
     const slideXml = await zipText(zip, slidePath);
     if (!slideXml) {
-      slides.push({ number: i + 1, ...slideFromBlocks([]) });
+      slides.push({ number: i + 1, title: '', ...slideFromBlocks([]) });
       continue;
     }
 
     let blocks = [];
     try {
-      const slideDoc = parseXml(slideXml);
-      blocks = blocksFromTree(findSpTree(slideDoc));
+      blocks = blocksFromTree(findSpTree(parseXml(slideXml)), { keyed: true });
     } catch (error) {
       if (error instanceof FileReadError) throw error;
       throw new FileReadError('Couldn’t read this PowerPoint file. It may be damaged.');
@@ -325,9 +211,8 @@ export async function extractPptx(data, options = {}) {
       const extraXml = await zipText(zip, resolvePath(slidePath, relEntry.target));
       if (!extraXml) continue;
       try {
-        const extraDoc = parseXml(extraXml);
-        const text = paragraphsIn(extraDoc).join('\n');
-        if (text) blocks.push({ role: 'body', text });
+        const lines = looseParagraphs(parseXml(extraXml));
+        if (lines.length) blocks.push({ role: 'body', lines });
       } catch {
         // A chart we can't parse shouldn't hide the rest of the slide.
       }
@@ -338,10 +223,10 @@ export async function extractPptx(data, options = {}) {
       const notesXml = await zipText(zip, resolvePath(slidePath, notesRel.target));
       if (notesXml) {
         try {
-          const notesDoc = parseXml(notesXml);
-          const noteBlocks = blocksFromTree(findSpTree(notesDoc)).filter((block) => block.role === 'body');
-          const noteText = noteBlocks.map((block) => block.text).join('\n').trim();
-          if (noteText) blocks.push({ role: 'notes', text: `Notes.\n${noteText}` });
+          const noteBlocks = blocksFromTree(findSpTree(parseXml(notesXml)), { keyed: false })
+            .filter((block) => block.role === 'body');
+          const lines = noteBlocks.flatMap((block) => block.lines);
+          if (lines.length) blocks.push({ role: 'notes', lines: [{ text: 'Notes.', key: null }, ...lines] });
         } catch {
           // Notes are optional.
         }
@@ -349,11 +234,15 @@ export async function extractPptx(data, options = {}) {
     }
 
     const ordered = dedupe(orderBlocks(blocks));
-    slides.push({ number: i + 1, ...slideFromBlocks(ordered) });
+    slides.push({ number: i + 1, title: slideTitle(ordered), ...slideFromBlocks(ordered) });
   }
 
   if (!slides.length) {
     throw new FileReadError('This presentation has no slides.');
   }
-  return { slides };
+  return {
+    slides,
+    sections: readSections(presentation, slideIdToIndex),
+    pkg: { zip, parseXml, presentation, slidePaths },
+  };
 }

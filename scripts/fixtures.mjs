@@ -122,6 +122,21 @@ export async function buildSamplePptx() {
     <p:sldId id="257" r:id="rId3"/>
     <p:sldId id="258" r:id="rId4"/>
   </p:sldIdLst>
+  <p:extLst>
+    <p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}">
+      <p14:sectionLst xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main">
+        <p14:section name="Opening" id="{00000000-0000-0000-0000-000000000001}">
+          <p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/></p14:sldIdLst>
+        </p14:section>
+        <p14:section name="Details" id="{00000000-0000-0000-0000-000000000002}">
+          <p14:sldIdLst><p14:sldId id="258"/></p14:sldIdLst>
+        </p14:section>
+        <p14:section name="Unused" id="{00000000-0000-0000-0000-000000000003}">
+          <p14:sldIdLst/>
+        </p14:section>
+      </p14:sectionLst>
+    </p:ext>
+  </p:extLst>
 </p:presentation>`;
 
   const zip = new JSZip();
