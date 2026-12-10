@@ -1,3 +1,5 @@
+import { readingOrder } from './reading-order.js';
+
 function fontSizeOf(item) {
   const tr = item.transform || [0, 0, 0, 0, 0, 0];
   return Math.hypot(tr[2], tr[3]) || Math.hypot(tr[0], tr[1]) || item.height || 12;
@@ -119,28 +121,103 @@ export function itemsToWords(items) {
 }
 
 export function linesFromItems(items) {
-  const words = itemsToWords(items);
+  return linesFromWords(itemsToWords(items));
+}
+
+/**
+ * Group words ({ text, rects, height, line }) into lines in reading order, and mark a
+ * larger first line as the title. Rects are in PDF space, with y growing upward.
+ */
+export function linesFromWords(words) {
   if (!words.length) return [];
   const grouped = new Map();
+  let key = -1;
+  let prev = null;
   for (const word of words) {
-    if (!grouped.has(word.line)) grouped.set(word.line, []);
-    grouped.get(word.line).push(word);
+    // A wide gap on one baseline is usually two columns written row by row.
+    const start = word.rects[0]?.x;
+    const prevEnd = prev?.rects.length ? Math.max(...prev.rects.map((r) => r.x + r.width)) : null;
+    const wideGap = prev && prev.line === word.line && start != null && prevEnd != null
+      && start - prevEnd > Math.max(word.height, prev.height) * 2.5;
+    if (!prev || prev.line !== word.line || wideGap) key += 1;
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(word);
+    prev = word;
   }
-  const lines = [...grouped.keys()]
+  const lines = orderLines([...grouped.keys()]
     .sort((a, b) => a - b)
     .map((key) => {
       const lineWords = grouped.get(key);
       return {
         height: Math.max(...lineWords.map((word) => word.height || 0)),
-        words: lineWords.map((word) => ({ text: word.text, rects: word.rects })),
+        words: lineWords.map((word) => ({ text: word.text, rects: word.rects, ...(word.spot ? { spot: word.spot } : {}) })),
       };
-    });
+    }));
   const rest = lines.slice(1).map((line) => line.height).sort((a, b) => a - b);
   const typical = rest[Math.floor(rest.length / 2)] || 0;
   return lines.map((line, index) => ({
     role: index === 0 && typical > 0 && line.height >= typical * 1.15 ? 'title' : 'body',
     words: line.words,
   }));
+}
+
+/** Page box of a line with y growing downward, from its glyph rects in PDF space. */
+function lineBox(line) {
+  const rects = line.words.flatMap((word) => word.rects || []);
+  if (!rects.length) return null;
+  const left = Math.min(...rects.map((r) => r.x));
+  const right = Math.max(...rects.map((r) => r.x + r.width));
+  const top = Math.max(...rects.map((r) => r.baseline + r.height * 0.82));
+  const bottom = Math.min(...rects.map((r) => r.baseline - r.height * 0.22));
+  return { x: left, y: -top, w: right - left, h: top - bottom };
+}
+
+/**
+ * Put lines in reading order. A line sitting just below another of the same size, and
+ * overlapping it sideways, continues that paragraph; paragraphs are then ordered by
+ * position. So columns and side boxes are read whole, whatever order the file lists them in.
+ */
+export function orderLines(lines) {
+  const placed = [];
+  const loose = [];
+  lines.forEach((line, order) => {
+    const box = lineBox(line);
+    if (box) placed.push({ line, box, order });
+    else loose.push(line);
+  });
+  placed.sort((a, b) => a.box.y - b.box.y || a.order - b.order);
+  const paragraphs = [];
+  for (const entry of placed) {
+    let best = null;
+    for (const paragraph of paragraphs) {
+      const last = paragraph.entries[paragraph.entries.length - 1];
+      if (!continues(last.box, entry.box, last.line.height, entry.line.height)) continue;
+      const gap = entry.box.y - (last.box.y + last.box.h);
+      if (!best || gap < best.gap) best = { paragraph, gap };
+    }
+    if (best) {
+      best.paragraph.entries.push(entry);
+      best.paragraph.box = union(best.paragraph.box, entry.box);
+    } else {
+      paragraphs.push({ entries: [entry], box: entry.box, order: entry.order });
+    }
+  }
+  paragraphs.sort((a, b) => a.order - b.order);
+  return [...readingOrder(paragraphs).flatMap((paragraph) => paragraph.entries.map((entry) => entry.line)), ...loose];
+}
+
+function continues(above, below, aboveHeight, belowHeight) {
+  const size = Math.max(aboveHeight, belowHeight) || above.h;
+  const sameSize = Math.min(aboveHeight, belowHeight) >= Math.max(aboveHeight, belowHeight) * 0.75;
+  const gap = below.y - (above.y + above.h);
+  const overlap = Math.min(above.x + above.w, below.x + below.w) - Math.max(above.x, below.x);
+  return sameSize && gap > -size * 0.5 && gap < size * 0.9 && overlap > 0;
+}
+
+function union(a, b) {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
 }
 
 /** Axis-aligned CSS box for a PDF-space glyph rect, through a PDF.js viewport. */

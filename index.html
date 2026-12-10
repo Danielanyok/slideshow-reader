@@ -46,7 +46,7 @@
           <p class="demo-line">No file handy? <button type="button" class="link-btn" id="demo">Open the sample deck</button></p>
 
           <ul class="facts">
-            <li>Reads titles, bullet points, tables and speaker notes</li>
+            <li>Reads titles, bullet points, tables, speaker notes and words inside pictures, in the order you’d read them</li>
             <li>Jump straight to any section or slide</li>
             <li>Pick from five voices, including Samantha on a Mac</li>
           </ul>
@@ -106,6 +106,10 @@
           </div>
           <div class="player-foot">
             <p id="voice-note" class="voice-note"></p>
+            <label class="toggle" for="ocr">
+              <input id="ocr" type="checkbox" checked />
+              <span>Read text in pictures</span>
+            </label>
             <p class="keys" id="keys">
               <kbd>Space</kbd> play or pause
               <kbd>←</kbd> <kbd>→</kbd> change slides
@@ -113,6 +117,7 @@
           </div>
           <p id="skip-note" class="notice" role="status" hidden></p>
           <p id="timing-note" class="notice" role="status" hidden></p>
+          <p id="ocr-note" class="notice" role="status" hidden></p>
         </div>
       </section>
     </main>

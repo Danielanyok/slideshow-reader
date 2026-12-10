@@ -1,4 +1,4 @@
-function pushTokens(words, blocks, role, tokens) {
+function pushTokens(words, blocks, role, tokens, pic = null) {
   if (!tokens.length) return;
   const wordStart = words.length;
   tokens.forEach((token, i) => {
@@ -6,10 +6,12 @@ function pushTokens(words, blocks, role, tokens) {
       text: token.text,
       rects: token.rects || [],
       vis: token.vis || null,
+      pic: token.pic || null,
+      spot: token.spot || null,
       breakAfter: i === tokens.length - 1,
     });
   });
-  blocks.push({ role, wordStart, wordEnd: words.length });
+  blocks.push({ role, wordStart, wordEnd: words.length, pic });
 }
 
 /**
@@ -30,10 +32,11 @@ export function slideFromBlocks(textBlocks) {
           .filter(Boolean)
           .map((text) => {
             const vis = line.key ? `${line.key}:${wordIndex}` : null;
+            const spot = line.spots?.[wordIndex] || null;
             wordIndex += 1;
-            return { text, vis };
+            return { text, vis, pic: block.pic || null, spot };
           });
-        pushTokens(words, blocks, block.role || 'body', tokens);
+        pushTokens(words, blocks, block.role || 'body', tokens, block.pic || null);
       }
     }
   }
@@ -46,7 +49,7 @@ export function slideFromLines(lines) {
   const blocks = [];
   for (const line of lines) {
     const tokens = (line.words || []).filter((word) => word && word.text);
-    pushTokens(words, blocks, line.role || 'body', tokens);
+    pushTokens(words, blocks, line.role || 'body', tokens, line.pic || null);
   }
   return { words, blocks, empty: words.length === 0 };
 }

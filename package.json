@@ -12,8 +12,10 @@
   },
   "dependencies": {
     "@fontsource/atkinson-hyperlegible": "^5.3.1",
+    "@tesseract.js-data/eng": "^1.0.0",
     "jszip": "^3.10.1",
-    "pdfjs-dist": "^6.5.438"
+    "pdfjs-dist": "^6.5.438",
+    "tesseract.js": "^6.0.1"
   },
   "devDependencies": {
     "@xmldom/xmldom": "^0.9.8",

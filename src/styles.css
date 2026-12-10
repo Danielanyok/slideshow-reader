@@ -425,6 +425,21 @@ input[type="range"] {
 .voice-note,
 .keys { margin: 0; }
 
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+
 kbd {
   font-family: inherit;
   font-size: 0.85em;
@@ -654,6 +669,19 @@ kbd {
 
 .block-empty { color: var(--muted); font-style: italic; }
 
+.block-picture::before {
+  content: "In a picture";
+  display: block;
+  margin-bottom: 2px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.block-picture + .block-picture::before { content: none; }
+
 .block-notes { color: var(--muted); font-size: var(--text-md); }
 
 .block + .block-notes {
@@ -783,6 +811,22 @@ kbd {
   background: var(--marker);
   box-shadow: 0 0 0 0.08em var(--marker);
   border-radius: 0.1em;
+}
+
+.pptx-slide .sh-pic.is-reading {
+  outline: 3px solid var(--marker);
+  outline-offset: 3px;
+}
+
+.pptx-slide .pic-hl {
+  position: absolute;
+  margin: -0.4% 0 0 -0.4%;
+  padding: 0.4%;
+  box-sizing: content-box;
+  background: var(--marker);
+  mix-blend-mode: multiply;
+  border-radius: 3px;
+  pointer-events: none;
 }
 
 /* ---------- footer and small screens ---------- */

@@ -1,4 +1,5 @@
 import { colorIn, css, readClrMap, readTheme } from './pptx-color.js';
+import { HEADER_TYPES, chainXfrm, groupTransform, matchPlaceholder, normType } from './pptx-layout.js';
 import { customPaths, isLinePreset, isOpenPreset, presetPath, presetRadius } from './pptx-geometry.js';
 import {
   attr,
@@ -32,8 +33,6 @@ const FALLBACK_FONTS = '"Calibri", "Carlito", "Aptos", "Segoe UI", "Helvetica Ne
 const WINGDINGS = {
   '§': '▪', 'Ø': '➢', 'ü': '✓', 'v': '❖', 'Ÿ': '•', 'l': '●', 'n': '■', 'q': '❑', 'à': '➔', 'Ü': '➢', 'o': '□', 'w': '◆',
 };
-const HEADER_TYPES = new Set(['dt', 'ftr', 'sldNum', 'hdr']);
-
 let uid = 0;
 
 function el(tag, className) {
@@ -54,35 +53,6 @@ function svgEl(tag, attrs = {}) {
     if (value != null) node.setAttribute(key, String(value));
   }
   return node;
-}
-
-function normType(type) {
-  if (type === 'title' || type === 'ctrTitle') return 'title';
-  if (HEADER_TYPES.has(type)) return type;
-  return 'body';
-}
-
-function matchPlaceholder(list, ph, { useIdx }) {
-  if (!ph) return null;
-  if (ph.type) {
-    const exact = list.find((entry) => entry.ph.type === ph.type);
-    if (exact) return exact.el;
-  }
-  if (useIdx && ph.idx != null) {
-    const byIdx = list.find((entry) => entry.ph.idx === ph.idx);
-    if (byIdx) return byIdx.el;
-  }
-  const wanted = normType(ph.type);
-  return list.find((entry) => normType(entry.ph.type) === wanted)?.el || null;
-}
-
-function compose(parent, local) {
-  return {
-    a: parent.a + local.a * parent.b,
-    b: local.b * parent.b,
-    c: parent.c + local.c * parent.d,
-    d: local.d * parent.d,
-  };
 }
 
 function autoNumber(type, n) {
@@ -780,14 +750,6 @@ export async function createPptxRenderer(pkg) {
     return { chain: [shape, layoutPh, masterPh].filter(Boolean), ph };
   }
 
-  function propsXfrm(chain, kind) {
-    for (const node of chain) {
-      const xfrm = kind === 'frame' ? child(node, 'xfrm') : path(node, kind === 'group' ? 'grpSpPr' : 'spPr', 'xfrm');
-      if (xfrm && child(xfrm, 'off') && child(xfrm, 'ext')) return xfrm;
-    }
-    return null;
-  }
-
   function positioned(box, className) {
     const node = el('div', className);
     node.style.left = `${box.x.toFixed(2)}px`;
@@ -1208,22 +1170,7 @@ export async function createPptxRenderer(pkg) {
     if (boolAttr(cNvPr, 'hidden') === true) return;
 
     if (kind === 'group') {
-      const xfrm = path(shape, 'grpSpPr', 'xfrm');
-      let t = env.t;
-      if (xfrm) {
-        const off = child(xfrm, 'off');
-        const ext = child(xfrm, 'ext');
-        const chOff = child(xfrm, 'chOff');
-        const chExt = child(xfrm, 'chExt');
-        const sx = numAttr(chExt, 'cx', 0) ? numAttr(ext, 'cx', 0) / numAttr(chExt, 'cx', 1) : 1;
-        const sy = numAttr(chExt, 'cy', 0) ? numAttr(ext, 'cy', 0) / numAttr(chExt, 'cy', 1) : 1;
-        t = compose(env.t, {
-          a: numAttr(off, 'x', 0) - numAttr(chOff, 'x', 0) * sx,
-          b: sx,
-          c: numAttr(off, 'y', 0) - numAttr(chOff, 'y', 0) * sy,
-          d: sy,
-        });
-      }
+      const t = groupTransform(shape, env.t);
       const groupFill = fillIn(child(shape, 'grpSpPr'), colorCtx(env.sctx), env.part) || env.groupFill;
       forEachShape(shape, (kid, kidKind, kidPath) => renderNode(kid, kidKind, kidPath, { ...env, t, groupFill }), `${shapePath}.`);
       return;
@@ -1231,7 +1178,7 @@ export async function createPptxRenderer(pkg) {
 
     const { chain, ph } = propsChain(shape, env);
     if (env.layer !== 'slide' && env.layer !== 'diagram' && placeholder(shape)) return;
-    const xfrm = propsXfrm(chain, kind);
+    const xfrm = chainXfrm(chain, kind);
     if (!xfrm) return;
     const box = boxOf(xfrm, env.t);
     if (!box) return;
@@ -1239,7 +1186,9 @@ export async function createPptxRenderer(pkg) {
     const styleEl = child(shape, 'style') || chain.map((node) => child(node, 'style')).find(Boolean) || null;
 
     if (kind === 'pic') {
-      env.out.append(renderPicture(shape, box, chain, env));
+      const pic = renderPicture(shape, box, chain, env);
+      if (key) pic.dataset.pic = key;
+      env.out.append(pic);
       return;
     }
 

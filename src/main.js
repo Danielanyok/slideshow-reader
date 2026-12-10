@@ -2,13 +2,17 @@ import '@fontsource/atkinson-hyperlegible/latin-400.css';
 import '@fontsource/atkinson-hyperlegible/latin-700.css';
 import './styles.css';
 import { createEngine } from './engine.js';
-import { rectToViewport } from './pdf-text.js';
+import { slideFromLines } from './model.js';
+import { canRecognize, pictureCanvas, recognize } from './ocr.js';
+import { linesFromWords, rectToViewport } from './pdf-text.js';
 import { classifyFile } from './validate.js';
 import { defaultVoice, pickVoices, voiceLabel } from './voices.js';
 import demoDeckUrl from '../samples/design-demo.pptx?url';
 
 const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
 const THUMB_WIDTH = 168;
+const OCR_PREF = 'slideshow-reader:read-pictures';
+const EMU_PER_PX = 9525;
 
 const els = {
   drop: document.querySelector('#drop'),
@@ -34,6 +38,8 @@ const els = {
   skip: document.querySelector('#skip-note'),
   timing: document.querySelector('#timing-note'),
   view: document.querySelector('#view'),
+  ocr: document.querySelector('#ocr'),
+  ocrNote: document.querySelector('#ocr-note'),
 };
 
 const ui = {
@@ -54,6 +60,8 @@ const ui = {
   thumbObserver: null,
   thumbQueue: [],
   thumbBusy: false,
+  waitToken: 0,
+  waitingIndex: -1,
 };
 
 const engine = createEngine({
@@ -63,15 +71,7 @@ const engine = createEngine({
   },
   onDone: () => {
     if (ui.transport !== 'playing') return;
-    const found = locate(ui.index, 1, true);
-    if (found.edge) {
-      ui.transport = 'idle';
-      ui.finished = true;
-      if (found.skipped.length) showSkip(found.skipped);
-      updateChrome();
-      return;
-    }
-    showSlide(found.index, { play: true, skipped: found.skipped });
+    continueAfter();
   },
   onTiming: (mode) => {
     if (mode === 'estimated') {
@@ -140,12 +140,15 @@ function showNote(text) {
   els.skip.textContent = text || '';
 }
 
-/** Next slide in a direction. While reading, slides with no text are skipped. */
+/**
+ * Next slide in a direction. While reading, slides with no text are skipped; slides whose
+ * pictures are still being read count as having text until that finishes.
+ */
 function locate(fromIndex, direction, skipEmpty) {
   const slides = ui.deck?.slides || [];
   const skipped = [];
   let i = fromIndex + direction;
-  while (skipEmpty && i >= 0 && i < slides.length && slides[i].empty) {
+  while (skipEmpty && i >= 0 && i < slides.length && slides[i].empty && !slides[i].pending) {
     skipped.push(slides[i].number);
     i += direction;
   }
@@ -210,7 +213,7 @@ function populateVoices() {
 
 function slideLabel(slide) {
   const name = ui.deck?.kind === 'pdf' ? 'Page' : 'Slide';
-  return slide.title ? `${slide.number}. ${slide.title}` : `${name} ${slide.number}${slide.empty ? ' (no text)' : ''}`;
+  return slide.title ? `${slide.number}. ${slide.title}` : `${name} ${slide.number}${slide.empty && !slide.pending ? ' (no text)' : ''}`;
 }
 
 function fillJumpMenu(deck) {
@@ -279,15 +282,14 @@ function renderReading(slide) {
   if (slide.empty) {
     const p = document.createElement('p');
     p.className = 'block block-empty';
-    p.textContent = ui.deck?.kind === 'pdf'
-      ? 'This page has no text to read.'
-      : 'This slide has no text to read.';
+    const noun = ui.deck?.kind === 'pdf' ? 'page' : 'slide';
+    p.textContent = slide.pending ? `Looking for text in this ${noun}’s ${noun === 'page' ? 'image' : 'pictures'}…` : `This ${noun} has no text to read.`;
     article.append(p);
     return article;
   }
   for (const block of slide.blocks) {
     const node = document.createElement(block.role === 'title' ? 'h2' : 'p');
-    node.className = `block block-${block.role}`;
+    node.className = `block block-${block.role}${block.pic ? ' block-picture' : ''}`;
     for (let i = block.wordStart; i < block.wordEnd; i += 1) {
       if (i !== block.wordStart) node.append(document.createTextNode(' '));
       const span = document.createElement('span');
@@ -333,6 +335,21 @@ function paintSlideHighlight(word) {
   const stage = ui.parts?.scale;
   if (!stage) return;
   for (const node of stage.querySelectorAll('.w.is-speaking')) node.classList.remove('is-speaking');
+  for (const node of stage.querySelectorAll('.sh-pic.is-reading')) node.classList.remove('is-reading');
+  for (const node of stage.querySelectorAll('.pic-hl')) node.remove();
+  if (word?.pic) {
+    for (const node of stage.querySelectorAll(`[data-pic="${CSS.escape(word.pic)}"]`)) {
+      node.classList.add('is-reading');
+      if (!word.spot) continue;
+      const mark = document.createElement('div');
+      mark.className = 'pic-hl';
+      mark.style.left = `${word.spot.x * 100}%`;
+      mark.style.top = `${word.spot.y * 100}%`;
+      mark.style.width = `${word.spot.w * 100}%`;
+      mark.style.height = `${word.spot.h * 100}%`;
+      node.append(mark);
+    }
+  }
   if (!word?.vis) return;
   for (const node of stage.querySelectorAll(`[data-vis="${CSS.escape(word.vis)}"]`)) node.classList.add('is-speaking');
 }
@@ -549,7 +566,7 @@ function buildNav(deck) {
     number.textContent = String(slide.number);
     const title = document.createElement('span');
     title.className = 'nav-title';
-    title.textContent = slide.title || (slide.empty ? 'No text' : '');
+    title.textContent = navTitle(slide);
     label.append(number, title);
     button.append(thumb, label);
     button.setAttribute('aria-label', slideLabel(slide));
@@ -560,6 +577,10 @@ function buildNav(deck) {
   });
   nav.append(list);
   return nav;
+}
+
+function navTitle(slide) {
+  return slide.title || (slide.empty && !slide.pending ? 'No text' : '');
 }
 
 function revealActiveNav() {
@@ -621,15 +642,25 @@ function buildWorkspace(deck) {
   return parts;
 }
 
-function renderView() {
+function renderReadingPanel() {
   const slide = current();
   if (!slide || !ui.parts) return;
   ui.parts.reading.replaceChildren(renderReading(slide));
-  if (ui.deck.kind === 'pdf') {
+  if (ui.deck.kind === 'pdf' && !slide.empty) {
     const caption = document.createElement('p');
     caption.className = 'text-caption';
-    caption.textContent = 'Extracted text, so highlighting still works when the page text layer is sparse.';
+    caption.textContent = slide.recognized
+      ? 'This page is an image, so its text was recognized on your device. Some words may be wrong.'
+      : 'Extracted text, so highlighting still works when the page text layer is sparse.';
     ui.parts.reading.append(caption);
+  }
+}
+
+function renderView() {
+  const slide = current();
+  if (!slide || !ui.parts) return;
+  renderReadingPanel();
+  if (ui.deck.kind === 'pdf') {
     ui.parts.canvas.setAttribute('aria-label', `Page ${slide.number}`);
     drawPage(slide);
   } else {
@@ -653,6 +684,8 @@ async function toggleFullscreen() {
 }
 
 function showSlide(index, { play, skipped }) {
+  ui.waitToken += 1;
+  ui.waitingIndex = -1;
   ui.index = index;
   ui.word = -1;
   ui.finished = false;
@@ -661,7 +694,7 @@ function showSlide(index, { play, skipped }) {
   if (play) {
     ui.transport = 'playing';
     setMessage('', null);
-    engine.start(current()?.words || [], 0);
+    speakCurrent();
   } else {
     engine.load(current()?.words || []);
   }
@@ -678,18 +711,13 @@ function settle(deck) {
   engine.load(current()?.words || []);
   els.reader.hidden = false;
   document.body.classList.add('has-deck');
+  startRecognition(deck);
   fillJumpMenu(deck);
   ui.parts = buildWorkspace(deck);
   els.view.replaceChildren(ui.parts.workspace);
   showSkip([]);
-  if (deck.slides.every((slide) => slide.empty)) {
-    const why = deck.kind === 'pdf'
-      ? 'No selectable text was found. Scanned pages and text baked into pictures can’t be read.'
-      : 'No readable text was found. Text that is baked into pictures isn’t read.';
-    setMessage(why, 'error');
-  } else {
-    setMessage('', null);
-  }
+  setMessage('', null);
+  reportIfNothingToRead();
   renderView();
   els.view.focus({ preventScroll: true });
 }
@@ -708,6 +736,7 @@ async function closeDeck() {
   }
   ui.renderer?.destroy();
   ui.renderer = null;
+  if (ui.deck) ui.deck.recognition = null;
 }
 
 async function openFile(file) {
@@ -735,10 +764,12 @@ async function openFile(file) {
       nextPdf = loaded.doc;
       deck = { kind: 'pdf', name: file.name, slides: loaded.slides, sections: loaded.sections };
     } else {
-      const [{ extractPptx }, { createPptxRenderer }] = await Promise.all([import('./pptx.js'), import('./pptx-render.js')]);
+      const [{ composeSlide, extractPptx }, { createPptxRenderer }] = await Promise.all([import('./pptx.js'), import('./pptx-render.js')]);
       const loaded = await extractPptx(buffer);
       nextRenderer = await createPptxRenderer(loaded.pkg);
-      deck = { kind: 'pptx', name: file.name, slides: loaded.slides, sections: loaded.sections };
+      deck = {
+        kind: 'pptx', name: file.name, slides: loaded.slides, sections: loaded.sections, zip: loaded.pkg.zip, compose: composeSlide,
+      };
     }
     if (token !== ui.openToken) {
       try { await nextPdf?.destroy(); } catch { /* ignore */ }
@@ -764,7 +795,7 @@ async function openFile(file) {
 function playFromStart() {
   const slide = current();
   if (!slide || !canSpeak) return;
-  if (slide.empty) {
+  if (slide.empty && !slide.pending) {
     const found = locate(ui.index, 1, true);
     if (found.edge) {
       ui.transport = 'idle';
@@ -780,13 +811,50 @@ function playFromStart() {
   ui.transport = 'playing';
   setMessage('', null);
   updateChrome();
+  speakCurrent();
+}
+
+/** Read the current slide from the top, first waiting for its pictures to be read if needed. */
+async function speakCurrent() {
+  const slide = current();
+  if (!slide) return;
+  const token = ++ui.waitToken;
+  if (slide.pending) {
+    const index = ui.index;
+    ui.waitingIndex = index;
+    pumpRecognition();
+    await whenRecognized(index);
+    if (token !== ui.waitToken || ui.index !== index || ui.transport !== 'playing') return;
+    ui.waitingIndex = -1;
+    renderReadingPanel();
+    if (slide.empty) {
+      continueAfter([slide.number]);
+      return;
+    }
+  }
+  ui.waitingIndex = -1;
   engine.start(slide.words, 0);
+}
+
+/** Move on to the next slide with text, or finish. */
+function continueAfter(alreadySkipped = []) {
+  const found = locate(ui.index, 1, true);
+  const skipped = [...alreadySkipped, ...found.skipped];
+  if (found.edge) {
+    ui.transport = 'idle';
+    ui.finished = true;
+    if (skipped.length) showSkip(skipped);
+    updateChrome();
+    return;
+  }
+  showSlide(found.index, { play: true, skipped });
 }
 
 function pause() {
   if (ui.transport !== 'playing') return;
   ui.transport = 'paused';
-  engine.pause();
+  if (ui.waitingIndex === ui.index) ui.waitToken += 1;
+  else engine.pause();
   updateChrome();
 }
 
@@ -796,10 +864,13 @@ function resume() {
   ui.transport = 'playing';
   setMessage('', null);
   updateChrome();
-  engine.resume();
+  if (ui.waitingIndex === ui.index) speakCurrent();
+  else engine.resume();
 }
 
 function stop() {
+  ui.waitToken += 1;
+  ui.waitingIndex = -1;
   engine.stop();
   ui.transport = 'idle';
   ui.finished = false;
@@ -832,7 +903,7 @@ function jumpTo(index) {
   const wasPlaying = ui.transport === 'playing';
   setMessage('', null);
   const target = ui.deck.slides[index];
-  if (wasPlaying && target.empty) {
+  if (wasPlaying && target.empty && !target.pending) {
     engine.stop();
     ui.transport = 'idle';
     showSlide(index, { play: false, skipped: [] });
@@ -841,6 +912,253 @@ function jumpTo(index) {
   }
   showSlide(index, { play: wasPlaying, skipped: [] });
 }
+
+// ---------- text in pictures ----------
+
+function recognitionOn() {
+  return els.ocr.checked && canRecognize();
+}
+
+function worthReading(picture) {
+  const w = picture.box.w / EMU_PER_PX;
+  const h = picture.box.h / EMU_PER_PX;
+  return w >= 60 && h >= 24 && w * h >= 120 * 60;
+}
+
+function needsRecognition(deck, slide) {
+  if (deck.kind === 'pdf') return slide.empty && Boolean(slide.pageNumber);
+  return Boolean(slide.source?.pictures?.some(worthReading));
+}
+
+/** Queue every slide with pictures (or every image-only PDF page) for text recognition. */
+function startRecognition(deck) {
+  const state = { found: new Map(), waiters: new Map(), busy: false, failed: false, loading: true };
+  deck.recognition = state;
+  deck.slides.forEach((slide, index) => {
+    slide.pending = recognitionOn() && needsRecognition(deck, slide);
+    if (slide.pending) state.found.set(index, null);
+  });
+  pumpRecognition();
+}
+
+function whenRecognized(index) {
+  const state = ui.deck?.recognition;
+  if (!state || !ui.deck.slides[index]?.pending) return Promise.resolve();
+  return new Promise((resolve) => {
+    if (!state.waiters.has(index)) state.waiters.set(index, []);
+    state.waiters.get(index).push(resolve);
+  });
+}
+
+function settleRecognition(deck, index) {
+  const state = deck.recognition;
+  const slide = deck.slides[index];
+  slide.pending = false;
+  for (const resolve of state?.waiters.get(index) || []) resolve();
+  state?.waiters.delete(index);
+}
+
+function nextToRecognize(deck) {
+  const n = deck.slides.length;
+  for (let step = 0; step < n; step += 1) {
+    const index = (ui.index + step) % n;
+    if (deck.slides[index].pending) return index;
+  }
+  return -1;
+}
+
+async function pumpRecognition() {
+  const deck = ui.deck;
+  const state = deck?.recognition;
+  if (!state || state.busy) return;
+  const index = nextToRecognize(deck);
+  showRecognitionNote(deck);
+  if (index < 0) {
+    reportIfNothingToRead();
+    return;
+  }
+  state.busy = true;
+  try {
+    const found = deck.kind === 'pdf' ? await recognizePage(deck, index) : await recognizePictures(deck, index);
+    if (deck !== ui.deck || deck.recognition !== state) return;
+    state.loading = false;
+    state.found.set(index, found);
+    applyRecognition(deck, index);
+  } catch {
+    if (deck !== ui.deck || deck.recognition !== state) return;
+    state.failed = true;
+    deck.slides.forEach((slide, i) => {
+      if (slide.pending) settleRecognition(deck, i);
+    });
+  } finally {
+    if (deck === ui.deck && deck.recognition === state) {
+      state.busy = false;
+      if (deck.slides[index].pending) settleRecognition(deck, index);
+      refreshSlide(deck, index);
+      pumpRecognition();
+    }
+  }
+}
+
+async function recognizePictures(deck, index) {
+  const blocks = [];
+  for (const picture of deck.slides[index].source.pictures.filter(worthReading)) {
+    const entry = deck.zip.file(picture.target);
+    if (!entry) continue;
+    const ext = picture.target.split('.').pop().toLowerCase();
+    const type = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext}`;
+    let canvas;
+    try {
+      canvas = await pictureCanvas(new Blob([await entry.async('arraybuffer')], { type }), picture.crop);
+    } catch {
+      continue;
+    }
+    const lines = linesFromWords(await recognizedWords(canvas));
+    if (lines.length) {
+      const text = lines.map((line) => ({
+        text: line.words.map((word) => word.text).join(' '),
+        key: null,
+        spots: line.words.map((word) => word.spot),
+      }));
+      blocks.push({ role: 'body', box: picture.box, pic: picture.key, lines: text });
+    }
+  }
+  return blocks;
+}
+
+/** Recognize an image-only PDF page, mapping word boxes back to PDF space for the page highlight. */
+async function recognizePage(deck, index) {
+  const page = await ui.pdf.getPage(deck.slides[index].pageNumber);
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: Math.min(4, 2200 / Math.max(base.width, base.height)) });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  await page.render({ canvas, viewport }).promise;
+  const words = await recognizedWords(canvas, (x, y) => viewport.convertToPdfPoint(x, y));
+  return linesFromWords(words);
+}
+
+/**
+ * Recognize a canvas and give each word a rect in PDF-style space (y up) via `toPoint`,
+ * so recognized text goes through the same line grouping and reading order as PDF text.
+ */
+async function recognizedWords(canvas, toPoint = (x, y) => [x, canvas.height - y]) {
+  const lines = await recognize(canvas);
+  return lines.flatMap((line, lineIndex) => line.words.map((word) => {
+    const [x0, y0] = toPoint(word.bbox.x0, word.bbox.y0);
+    const [x1, y1] = toPoint(word.bbox.x1, word.bbox.y1);
+    const height = Math.abs(y1 - y0) / 1.04;
+    return {
+      text: word.text,
+      line: lineIndex,
+      height,
+      spot: {
+        x: word.bbox.x0 / canvas.width,
+        y: word.bbox.y0 / canvas.height,
+        w: (word.bbox.x1 - word.bbox.x0) / canvas.width,
+        h: (word.bbox.y1 - word.bbox.y0) / canvas.height,
+      },
+      rects: [{ x: Math.min(x0, x1), width: Math.abs(x1 - x0), baseline: Math.min(y0, y1) + height * 0.22, height }],
+    };
+  }));
+}
+
+/** Fold recognized text into the slide, or take it back out when the setting is off. */
+function applyRecognition(deck, index) {
+  const slide = deck.slides[index];
+  const found = recognitionOn() ? deck.recognition?.found.get(index) || [] : [];
+  if (deck.kind === 'pdf') {
+    const lines = found;
+    const title = lines[0]?.words.map((word) => word.text).join(' ').slice(0, 90) || '';
+    Object.assign(slide, { title, recognized: lines.length > 0, ...slideFromLines(lines) });
+  } else {
+    Object.assign(slide, deck.compose(slide.number, slide.source, found));
+  }
+}
+
+/** Update everything that shows a slide's text after recognition changed it. */
+function refreshSlide(deck, index) {
+  if (deck !== ui.deck) return;
+  const slide = deck.slides[index];
+  const option = els.jump.querySelector(`optgroup:last-of-type option[value="${index}"]`);
+  if (option) option.textContent = slideLabel(slide);
+  const item = ui.parts?.nav.querySelector(`.nav-item[data-index="${index}"]`);
+  if (item) {
+    item.setAttribute('aria-label', slideLabel(slide));
+    item.querySelector('.nav-title').textContent = navTitle(slide);
+  }
+  if (index !== ui.index) return;
+  const speaking = (ui.transport === 'playing' || ui.transport === 'paused') && ui.waitingIndex !== index;
+  if (speaking) return;
+  ui.word = -1;
+  engine.load(slide.words);
+  renderReadingPanel();
+  if (deck.kind === 'pptx') paintSlideHighlight(null);
+  updateChrome();
+}
+
+function showRecognitionNote(deck) {
+  const state = deck.recognition;
+  const total = state.found.size;
+  const left = deck.slides.filter((slide) => slide.pending).length;
+  let text = '';
+  if (state.failed) {
+    text = 'Text in pictures couldn’t be read in this browser, so only the slide text is read.';
+  } else if (left && state.loading) {
+    text = 'Loading text recognition for the pictures (about 5 MB, first time only). It runs on your device.';
+  } else if (left) {
+    text = `Reading text in pictures: ${total - left} of ${total} ${deck.kind === 'pdf' ? 'pages' : 'slides'} done.`;
+  }
+  els.ocrNote.hidden = !text;
+  els.ocrNote.textContent = text;
+}
+
+function reportIfNothingToRead() {
+  const deck = ui.deck;
+  if (!deck || deck.slides.some((slide) => !slide.empty || slide.pending)) return;
+  const tried = recognitionOn() && deck.recognition?.found.size > 0 && !deck.recognition.failed;
+  let why;
+  if (deck.kind === 'pdf') {
+    why = tried
+      ? 'No text was found, not even by reading the pages as images.'
+      : 'No selectable text was found. Turn on “Read text in pictures” to read scanned pages.';
+  } else {
+    why = tried
+      ? 'No readable text was found, not even in the pictures.'
+      : 'No readable text was found. Turn on “Read text in pictures” to read text inside images.';
+  }
+  setMessage(why, 'error');
+}
+
+els.ocr.checked = localStorage.getItem(OCR_PREF) !== 'off';
+els.ocr.disabled = !canRecognize();
+els.ocr.addEventListener('change', () => {
+  localStorage.setItem(OCR_PREF, els.ocr.checked ? 'on' : 'off');
+  const deck = ui.deck;
+  if (!deck?.recognition) return;
+  const state = deck.recognition;
+  const touchesCurrent = state.found.has(ui.index);
+  if (touchesCurrent && ui.transport !== 'idle') stop();
+  deck.slides.forEach((slide, index) => {
+    if (!state.found.has(index)) return;
+    if (els.ocr.checked) {
+      if (state.found.get(index) == null && !state.failed) slide.pending = true;
+      else applyRecognition(deck, index);
+    } else {
+      if (slide.pending) settleRecognition(deck, index);
+      applyRecognition(deck, index);
+    }
+    refreshSlide(deck, index);
+  });
+  if (els.ocr.checked) {
+    setMessage('', null);
+    pumpRecognition();
+  } else {
+    showRecognitionNote(deck);
+    reportIfNothingToRead();
+  }
+});
 
 // ---------- events ----------
 

@@ -1,7 +1,10 @@
 import JSZip from 'jszip';
 import { slideFromBlocks } from './model.js';
+import { IDENTITY, chainXfrm, groupTransform, matchPlaceholder, xfrmBox } from './pptx-layout.js';
+import { readingOrder } from './reading-order.js';
 import {
   attr,
+  boolAttr,
   child,
   children,
   descendants,
@@ -9,6 +12,7 @@ import {
   forEachShape,
   localName,
   nearest,
+  numAttr,
   paragraphText,
   parseRels,
   placeholder,
@@ -27,7 +31,7 @@ export class FileReadError extends Error {
 }
 
 const SKIP_PLACEHOLDERS = new Set(['ftr', 'dt', 'sldNum', 'hdr', 'sldImg']);
-const ROLE_RANK = { title: 0, subtitle: 1, body: 2, notes: 3 };
+const PICTURE_TYPES = /\.(png|jpe?g|gif|bmp|webp)$/i;
 
 function roleForPlaceholder(ph) {
   if (!ph) return 'body';
@@ -48,28 +52,70 @@ function shapeLines(shape, shapePath) {
   return lines;
 }
 
-function blocksFromTree(root, { keyed }) {
+function placeholderList(doc) {
+  const list = [];
+  if (!doc) return list;
+  forEachShape(findSpTree(doc), (shape) => {
+    const ph = placeholder(shape);
+    if (ph) list.push({ el: shape, ph });
+  });
+  return list;
+}
+
+/**
+ * Text blocks of a shape tree, each with its slide-space box (EMU) so they can be put in
+ * reading order. Placeholders that don't set a position take it from the layout, then the master.
+ * `geo` also collects pictures and the boxes of chart and SmartArt frames.
+ */
+function blocksFromTree(root, { keyed, layout = [], master = [], geo = null }) {
   const blocks = [];
   if (!root) return blocks;
-  const visit = (el, kind, shapePath) => {
+  const visit = (el, kind, shapePath, t) => {
     if (kind === 'group') {
-      forEachShape(el, visit, `${shapePath}.`);
+      const inner = groupTransform(el, t);
+      forEachShape(el, (kid, kidKind, kidPath) => visit(kid, kidKind, kidPath, inner), `${shapePath}.`);
       return;
     }
-    if (kind === 'pic') return;
+    const ph = placeholder(el);
+    const layoutPh = ph ? matchPlaceholder(layout, ph, { useIdx: true }) : null;
+    const masterPh = ph ? matchPlaceholder(master, placeholder(layoutPh) || ph, { useIdx: false }) : null;
+    const xfrm = chainXfrm([el, layoutPh, masterPh].filter(Boolean), kind);
+    const box = xfrm ? xfrmBox(xfrm, t) : null;
     const key = keyed ? shapePath : null;
-    if (kind === 'frame') {
-      if (!descendants(el, 'tbl').length) return;
-      const lines = shapeLines(el, key);
-      if (lines.length) blocks.push({ role: 'body', lines });
+    if (kind === 'pic') {
+      if (!geo || !box || boolAttr(descendants(el, 'cNvPr')[0], 'hidden') === true) return;
+      const blipFill = child(el, 'blipFill');
+      const embed = relationshipId(child(blipFill, 'blip'), 'embed');
+      const crop = child(blipFill, 'srcRect');
+      if (embed) {
+        geo.pictures.push({
+          key, box, embed,
+          crop: ['l', 't', 'r', 'b'].reduce((out, side) => ({ ...out, [side]: numAttr(crop, side, 0) / 100000 }), {}),
+        });
+      }
       return;
     }
-    const role = roleForPlaceholder(placeholder(el));
+    if (kind === 'frame') {
+      if (!descendants(el, 'tbl').length) {
+        if (geo && box) {
+          const graphic = descendants(el, 'graphicData')[0];
+          for (const ref of graphic ? [...descendants(graphic, 'chart'), ...descendants(graphic, 'relIds')] : []) {
+            const ids = [relationshipId(ref), relationshipId(ref, 'dm')].filter(Boolean);
+            for (const id of ids) geo.frames.set(id, box);
+          }
+        }
+        return;
+      }
+      const lines = shapeLines(el, key);
+      if (lines.length) blocks.push({ role: 'body', lines, box });
+      return;
+    }
+    const role = roleForPlaceholder(ph);
     if (!role) return;
     const lines = shapeLines(el, key);
-    if (lines.length) blocks.push({ role, lines });
+    if (lines.length) blocks.push({ role, lines, box });
   };
-  forEachShape(root, visit);
+  forEachShape(root, (el, kind, shapePath) => visit(el, kind, shapePath, IDENTITY));
   return blocks;
 }
 
@@ -87,11 +133,12 @@ function blockText(block) {
   return block.lines.map((line) => line.text.trim()).join('\n');
 }
 
-function orderBlocks(blocks) {
-  return blocks
-    .map((block, index) => ({ block, index }))
-    .sort((a, b) => (ROLE_RANK[a.block.role] - ROLE_RANK[b.block.role]) || (a.index - b.index))
-    .map((entry) => entry.block);
+/** Titles first, speaker notes last, everything else by where it sits on the slide. */
+export function arrangeBlocks(blocks) {
+  const titles = blocks.filter((block) => block.role === 'title');
+  const notes = blocks.filter((block) => block.role === 'notes');
+  const rest = blocks.filter((block) => block.role !== 'title' && block.role !== 'notes');
+  return [...readingOrder(titles), ...readingOrder(rest), ...notes];
 }
 
 function dedupe(blocks) {
@@ -110,6 +157,12 @@ function slideTitle(blocks) {
   const title = blocks.find((block) => block.role === 'title') || blocks.find((block) => block.role !== 'notes');
   if (!title) return '';
   return blockText(title).replace(/\s+/g, ' ').trim().slice(0, 90);
+}
+
+/** Build the readable slide from its raw blocks, plus any blocks found later (text in pictures). */
+export function composeSlide(number, source, extra = []) {
+  const ordered = dedupe(arrangeBlocks([...source.blocks, ...extra]));
+  return { number, title: slideTitle(ordered), source, ...slideFromBlocks(ordered) };
 }
 
 function browserParse(xml) {
@@ -165,6 +218,29 @@ export async function extractPptx(data, options = {}) {
     throw new FileReadError('Couldn’t read this PowerPoint file. It may be damaged.');
   }
 
+  const parts = new Map();
+  const loadPart = (partPath) => {
+    if (!parts.has(partPath)) {
+      parts.set(partPath, (async () => {
+        const xml = await zipText(zip, partPath);
+        if (!xml) return null;
+        try {
+          const doc = parseXml(xml);
+          const relsXml = await zipText(zip, relsPathFor(partPath));
+          const partRels = relsXml ? parseRels(parseXml(relsXml)) : new Map();
+          const masterRel = [...partRels.values()].find((entry) => entry.type.endsWith('/slideMaster'));
+          return {
+            placeholders: placeholderList(doc),
+            masterPath: masterRel ? resolvePath(partPath, masterRel.target) : null,
+          };
+        } catch {
+          return null;
+        }
+      })());
+    }
+    return parts.get(partPath);
+  };
+
   const slideIds = children(child(presentation.documentElement, 'sldIdLst'), 'sldId');
   const slideIdToIndex = new Map();
   const slides = [];
@@ -176,23 +252,15 @@ export async function extractPptx(data, options = {}) {
     const rel = relId ? presentationRels.get(relId) : null;
     if (!rel || !/\/slide$/.test(rel.type)) {
       slidePaths.push(null);
-      slides.push({ number: i + 1, title: '', ...slideFromBlocks([]) });
+      slides.push(composeSlide(i + 1, { blocks: [], pictures: [] }));
       continue;
     }
     const slidePath = resolvePath('ppt/presentation.xml', rel.target);
     slidePaths.push(slidePath);
     const slideXml = await zipText(zip, slidePath);
     if (!slideXml) {
-      slides.push({ number: i + 1, title: '', ...slideFromBlocks([]) });
+      slides.push(composeSlide(i + 1, { blocks: [], pictures: [] }));
       continue;
-    }
-
-    let blocks = [];
-    try {
-      blocks = blocksFromTree(findSpTree(parseXml(slideXml)), { keyed: true });
-    } catch (error) {
-      if (error instanceof FileReadError) throw error;
-      throw new FileReadError('Couldn’t read this PowerPoint file. It may be damaged.');
     }
 
     const relXml = await zipText(zip, relsPathFor(slidePath));
@@ -205,14 +273,29 @@ export async function extractPptx(data, options = {}) {
       }
     }
 
-    for (const relEntry of rels.values()) {
+    const geo = { pictures: [], frames: new Map() };
+    let blocks = [];
+    try {
+      const layoutRel = [...rels.values()].find((entry) => entry.type.endsWith('/slideLayout'));
+      const layoutPath = layoutRel ? resolvePath(slidePath, layoutRel.target) : null;
+      const layout = layoutPath ? await loadPart(layoutPath) : null;
+      const master = layout?.masterPath ? await loadPart(layout.masterPath) : null;
+      blocks = blocksFromTree(findSpTree(parseXml(slideXml)), {
+        keyed: true, layout: layout?.placeholders || [], master: master?.placeholders || [], geo,
+      });
+    } catch (error) {
+      if (error instanceof FileReadError) throw error;
+      throw new FileReadError('Couldn’t read this PowerPoint file. It may be damaged.');
+    }
+
+    for (const [relId, relEntry] of rels) {
       const kind = relEntry.type.split('/').pop();
       if (kind !== 'chart' && kind !== 'diagramData') continue;
       const extraXml = await zipText(zip, resolvePath(slidePath, relEntry.target));
       if (!extraXml) continue;
       try {
         const lines = looseParagraphs(parseXml(extraXml));
-        if (lines.length) blocks.push({ role: 'body', lines });
+        if (lines.length) blocks.push({ role: 'body', lines, box: geo.frames.get(relId) || null });
       } catch {
         // A chart we can't parse shouldn't hide the rest of the slide.
       }
@@ -233,8 +316,15 @@ export async function extractPptx(data, options = {}) {
       }
     }
 
-    const ordered = dedupe(orderBlocks(blocks));
-    slides.push({ number: i + 1, title: slideTitle(ordered), ...slideFromBlocks(ordered) });
+    const pictures = geo.pictures
+      .map((picture) => {
+        const rel = rels.get(picture.embed);
+        if (!rel || rel.external) return null;
+        const target = resolvePath(slidePath, rel.target);
+        return PICTURE_TYPES.test(target) ? { ...picture, target } : null;
+      })
+      .filter(Boolean);
+    slides.push(composeSlide(i + 1, { blocks, pictures }));
   }
 
   if (!slides.length) {

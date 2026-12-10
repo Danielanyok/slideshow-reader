@@ -4,7 +4,8 @@ import { DOMParser } from '@xmldom/xmldom';
 import { buildSamplePdf, buildSamplePptx } from '../scripts/fixtures.mjs';
 import { slideFromBlocks } from '../src/model.js';
 import { itemsToWords, linesFromItems, rectToViewport } from '../src/pdf-text.js';
-import { extractPptx } from '../src/pptx.js';
+import { arrangeBlocks, extractPptx } from '../src/pptx.js';
+import { readingOrder } from '../src/reading-order.js';
 import { css, DEFAULT_CLR_MAP, luminance, readClrMap, resolveColorElement } from '../src/pptx-color.js';
 import { isLinePreset, presetPath } from '../src/pptx-geometry.js';
 import { elementChildren } from '../src/xml.js';
@@ -234,4 +235,89 @@ test('the voice list keeps the five most natural voices and always Samantha', ()
 
   const twice = pickVoices([voice('Samantha'), voice('Samantha'), voice('Karen', 'en-AU')], 'en-US');
   assert.deepEqual(twice.map((v) => v.name), ['Samantha', 'Karen']);
+});
+
+test('reading order goes down the page, and reads each column to the end', () => {
+  const box = (name, x, y, w, h) => ({ name, box: { x, y, w, h } });
+  const names = (items) => readingOrder(items).map((item) => item.name);
+
+  assert.deepEqual(names([
+    box('right column', 520, 120, 400, 400),
+    box('footer', 40, 560, 880, 30),
+    box('left top', 40, 120, 400, 180),
+    box('heading', 40, 20, 880, 60),
+    box('left bottom', 40, 320, 400, 200),
+  ]), ['heading', 'left top', 'left bottom', 'right column', 'footer']);
+
+  assert.deepEqual(names([
+    box('b', 500, 100, 300, 100),
+    box('a', 100, 104, 300, 100),
+    box('d', 500, 260, 300, 100),
+    box('c', 100, 258, 300, 100),
+  ]), ['a', 'b', 'c', 'd']);
+
+  assert.deepEqual(names([{ name: 'no box' }, box('only', 0, 0, 10, 10)]), ['only', 'no box']);
+});
+
+test('slide titles come first and speaker notes last, the rest by position', () => {
+  const block = (role, text, box) => ({ role, box, lines: [{ text, key: null }] });
+  const ordered = arrangeBlocks([
+    block('notes', 'Notes.'),
+    block('body', 'Right', { x: 6e6, y: 2e6, w: 4e6, h: 3e6 }),
+    block('body', 'Caption', { x: 1e6, y: 5.5e6, w: 9e6, h: 5e5 }),
+    block('body', 'Left', { x: 1e6, y: 2e6, w: 4e6, h: 3e6 }),
+    block('title', 'Title', { x: 1e6, y: 6e6, w: 9e6, h: 1e6 }),
+  ]);
+  assert.deepEqual(ordered.map((entry) => entry.lines[0].text), ['Title', 'Left', 'Right', 'Caption', 'Notes.']);
+});
+
+test('pdf columns are read one after the other even when the file interleaves them', () => {
+  const line = (str, x, y, width) => ({ str, transform: [12, 0, 0, 12, x, y], width, height: 12, hasEOL: true });
+  const items = [
+    { str: 'Two columns', transform: [24, 0, 0, 24, 72, 740], width: 160, height: 24, hasEOL: true },
+    line('Left one', 72, 700, 60),
+    line('Right one', 320, 700, 64),
+    line('Left two', 72, 685, 60),
+    line('Right two', 320, 685, 64),
+  ];
+  const text = linesFromItems(items).map((entry) => entry.words.map((word) => word.text).join(' '));
+  assert.deepEqual(text, ['Two columns', 'Left one', 'Left two', 'Right one', 'Right two']);
+
+  const rowWise = [
+    { str: 'Left one', transform: [12, 0, 0, 12, 72, 700], width: 60, height: 12, hasEOL: false },
+    { str: 'Right one', transform: [12, 0, 0, 12, 320, 700], width: 64, height: 12, hasEOL: true },
+    { str: 'Left two', transform: [12, 0, 0, 12, 72, 685], width: 60, height: 12, hasEOL: false },
+    { str: 'Right two', transform: [12, 0, 0, 12, 320, 685], width: 64, height: 12, hasEOL: true },
+  ];
+  const rowText = linesFromItems(rowWise).map((entry) => entry.words.map((word) => word.text).join(' '));
+  assert.deepEqual(rowText, ['Left one', 'Left two', 'Right one', 'Right two']);
+});
+
+test('a real deck is read in layout order, and pictures are listed for text recognition', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const deck = await extractPptx(await readFile(new URL('../samples/design-demo.pptx', import.meta.url)), { parseXml });
+  const columns = deck.slides[6];
+  assert.equal(columns.title, 'Before and after');
+  const text = wordsOf(columns).join(' ');
+  assert.ok(text.startsWith('Before and after Before You read'), text);
+  assert.ok(text.indexOf('After You hear') > text.indexOf('clumsy parts.'), text);
+
+  const sign = deck.slides[7];
+  assert.equal(sign.source.pictures.length, 1);
+  assert.match(sign.source.pictures[0].target, /^ppt\/media\/.+\.png$/);
+  assert.ok(sign.source.pictures[0].box.w > 0);
+  assert.ok(sign.source.blocks.find((block) => block.role === 'title').box.w > 0, 'title box comes from the layout');
+});
+
+test('recognized words below the confidence bar are dropped', async () => {
+  const { linesFromResult } = await import('../src/ocr.js');
+  const word = (text, confidence) => ({ text, confidence, bbox: { x0: 0, y0: 0, x1: 10, y1: 10 } });
+  const lines = linesFromResult({
+    blocks: [{ paragraphs: [{ lines: [
+      { words: [word('Practice', 93), word('a', 91), word('little', 95)] },
+      { words: [word('~', 30), word('|', 20)] },
+      { words: [word('every', 88), word('dav', 41), word('day', 90)] },
+    ] }] }],
+  });
+  assert.deepEqual(lines.map((line) => line.text), ['Practice a little', 'every day']);
 });

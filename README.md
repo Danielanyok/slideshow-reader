@@ -32,7 +32,8 @@ The site is static: `npm run build` writes plain files to `dist/`, and asset pat
 
 Sample files are in `samples/` if you want something to try immediately:
 
-- `samples/design-demo.pptx` has a theme, pictures, shapes, a table, a chart, speaker notes, and three sections. It is built by `scripts/make-design-sample.py`, which needs Python and `python-pptx`. The site itself doesn't use Python.
+- `samples/design-demo.pptx` has a theme, pictures, shapes, a table, a chart, speaker notes, and three sections. Slide 7 has two cards stored right to left, to show reading order, and slide 8 has words that exist only in a picture. It is built by `scripts/make-design-sample.py`, which needs Python and `python-pptx`. The site itself doesn't use Python.
+- `samples/scanned-page.pdf` is a page that is only an image of text, in two columns. The same script builds it.
 - `samples/welcome.pptx` and `samples/welcome.pdf` are small test decks. Regenerate them with `npm run samples`.
 
 ## What you can do
@@ -51,7 +52,23 @@ Sample files are in `samples/` if you want something to try immediately:
 
 Slides are drawn in the browser from the file's own layout: the slide master and layout, the theme colors and fonts, positions, fills, outlines, and cropping. Fonts the computer doesn't have are swapped for similar ones, so text can wrap a little differently. Animations, transitions, video, 3D effects, and WordArt effects aren't drawn. Charts are redrawn as simple bar, line, area, or pie charts.
 
-PowerPoint text includes titles, subtitles, body text, tables, grouped text, chart labels, SmartArt labels, and speaker notes. Text that is only a picture is not read. PDF pages are drawn with PDF.js, and the spoken word is marked on the page when the PDF has positions for it. The extracted text is shown beside the page so the highlight still works when that text layer is sparse.
+PowerPoint text includes titles, subtitles, body text, tables, grouped text, chart labels, SmartArt labels, speaker notes, and words inside pictures (see below). PDF pages are drawn with PDF.js, and the spoken word is marked on the page when the PDF has positions for it. The extracted text is shown beside the page so the highlight still works when that text layer is sparse.
+
+## Reading order
+
+Text is read the way a person would read the slide, not in the order the file happens to store it. The title comes first and speaker notes last. Everything else is ordered by where it sits: top to bottom, and side-by-side columns one at a time, each read to the end before the next. Positions a slide inherits from its layout or master count, and so do groups.
+
+PDF text gets the same treatment. Lines that sit together form paragraphs, and paragraphs are ordered by position, so two-column pages and side boxes read correctly even when the PDF lists the lines across the columns.
+
+## Text in pictures
+
+With **Read text in pictures** on (the default), the site also reads words that are only pixels: text in slide pictures, and scanned PDF pages with no text layer. It uses [Tesseract.js](https://github.com/naptha/tesseract.js), the open-source Tesseract OCR engine compiled to WebAssembly. It runs in a background worker on your device, so the file still never leaves the browser, and it costs nothing.
+
+- The engine and its English model (about 5 MB compressed) are part of this site under `ocr/`. They are not fetched from a CDN, and they only download the first time a deck has a picture to read. After that the browser caches them.
+- Pictures are read in the background, starting from the slide on screen. If you press Play on a slide whose pictures aren't done yet, reading waits for them. The first picture takes a second or two while the engine starts.
+- While picture text is read, the picture is outlined and the spoken word is highlighted on it. On a scanned PDF page, the highlight sits on the page like it does for regular PDF text.
+- Words the engine isn't confident about are dropped, so decorative pictures stay silent. It reads English best; handwriting, stylized lettering, and very small text are often missed or misread.
+- Turn the setting off to read only real slide text. The choice is remembered.
 
 ## Word highlight
 

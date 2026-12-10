@@ -1,5 +1,6 @@
 """Build samples/design-demo.pptx, a deck with real masters, a theme, pictures, shapes,
-a table, a chart, speaker notes, and PowerPoint sections.
+a table, a chart, speaker notes, and PowerPoint sections, plus samples/scanned-page.pdf,
+a PDF page that is only an image of text.
 
 Needs python-pptx (pip install python-pptx). The site itself doesn't use Python.
 """
@@ -8,7 +9,7 @@ import io
 from pathlib import Path
 
 from lxml import etree
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
@@ -19,6 +20,9 @@ from pptx.oxml.ns import qn
 from pptx.util import Emu, Inches, Pt
 
 OUT = Path(__file__).resolve().parent.parent / "samples" / "design-demo.pptx"
+SCAN_OUT = OUT.parent / "scanned-page.pdf"
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 NAVY = RGBColor(0x14, 0x2B, 0x4C)
 TEAL = RGBColor(0x1F, 0x8A, 0x70)
 SUN = RGBColor(0xF2, 0xB1, 0x34)
@@ -44,6 +48,36 @@ def picture(width, height, seed):
     img.save(buf, "PNG")
     buf.seek(0)
     return buf
+
+
+def sign(width, height):
+    """A photo-like poster whose words exist only as pixels."""
+    img = Image.new("RGB", (width, height), (246, 240, 226))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([0, 0, width, 70], fill=(31, 138, 112))
+    draw.rectangle([40, 120, width - 40, height - 60], outline=(20, 43, 76), width=6)
+    draw.text((80, 170), "Practice a little", font=ImageFont.truetype(FONT_BOLD, 84), fill=(20, 43, 76))
+    draw.text((80, 280), "every day", font=ImageFont.truetype(FONT_BOLD, 84), fill=(20, 43, 76))
+    draw.text((80, 420), "Ten minutes is enough to start.", font=ImageFont.truetype(FONT, 44), fill=(60, 60, 60))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    buf.seek(0)
+    return buf
+
+
+def scanned_page(path):
+    """A letter-size page at 150 dpi with a heading and two columns, saved as an image-only PDF."""
+    img = Image.new("L", (1275, 1650), 255)
+    draw = ImageDraw.Draw(img)
+    draw.text((120, 140), "Rehearsal checklist", font=ImageFont.truetype(FONT_BOLD, 64), fill=0)
+    body = ImageFont.truetype(FONT, 34)
+    left = ["Read the slides aloud", "once from start to end.", "Mark any line that", "sounds awkward."]
+    right = ["Time each section", "and trim the longest.", "Finish with the notes", "for the closing slide."]
+    for i, line in enumerate(left):
+        draw.text((120, 330 + i * 52), line, font=body, fill=20)
+    for i, line in enumerate(right):
+        draw.text((700, 330 + i * 52), line, font=body, fill=20)
+    img.save(path, "PDF", resolution=150)
 
 
 def fill(shape, color, line=None):
@@ -166,7 +200,28 @@ chart.has_legend = False
 chart.plots[0].series[0].format.fill.solid()
 chart.plots[0].series[0].format.fill.fore_color.rgb = TEAL
 
-# 7. Closing with a group
+# 7. Two columns whose shapes were added right to left, so file order isn't reading order
+s = prs.slides.add_slide(prs.slide_layouts[5])
+s.shapes.title.text = "Before and after"
+for x, heading, detail in [
+    (Inches(7.0), "After", "You hear the slides read back and fix what sounds off."),
+    (Inches(0.9), "Before", "You read your slides silently and miss the clumsy parts."),
+]:
+    card = s.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, x, Inches(2.0), Inches(5.4), Inches(3.6))
+    fill(card, RGBColor(0xEE, 0xF4, 0xF1))
+    frame = text(card, heading, 30, NAVY, bold=True, align=PP_ALIGN.LEFT)
+    p = frame.add_paragraph()
+    r = p.add_run()
+    r.text = detail
+    r.font.size = Pt(20)
+    r.font.color.rgb = INK
+
+# 8. Words that are only in a picture
+s = prs.slides.add_slide(prs.slide_layouts[5])
+s.shapes.title.text = "A tip on the wall"
+s.shapes.add_picture(sign(1200, 620), Inches(2.4), Inches(1.7), Inches(8.5), Inches(4.4))
+
+# 9. Closing with a group
 s = prs.slides.add_slide(prs.slide_layouts[6])
 group = s.shapes.add_group_shape()
 card = group.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(3.2), Inches(2.2), Inches(7), Inches(3))
@@ -192,7 +247,7 @@ if ext_lst is None:
     ext_lst = etree.SubElement(pres, qn("p:extLst"))
 ext = etree.SubElement(ext_lst, qn("p:ext"), uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}")
 section_lst = etree.SubElement(ext, f"{{{P14}}}sectionLst", nsmap={"p14": P14})
-for i, (name, idxs) in enumerate([("Introduction", [0, 1]), ("How it works", [2, 3, 4, 5]), ("Wrap up", [6])]):
+for i, (name, idxs) in enumerate([("Introduction", [0, 1]), ("How it works", [2, 3, 4, 5, 6, 7]), ("Wrap up", [8])]):
     section = etree.SubElement(section_lst, f"{{{P14}}}section", name=name, id=f"{{0000000{i}-0000-0000-0000-000000000000}}")
     lst = etree.SubElement(section, f"{{{P14}}}sldIdLst")
     for idx in idxs:
@@ -201,3 +256,5 @@ for i, (name, idxs) in enumerate([("Introduction", [0, 1]), ("How it works", [2,
 OUT.parent.mkdir(exist_ok=True)
 prs.save(OUT)
 print(f"Wrote {OUT}")
+scanned_page(SCAN_OUT)
+print(f"Wrote {SCAN_OUT}")
