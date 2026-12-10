@@ -46,6 +46,7 @@ Sample files are in `samples/` if you want something to try immediately:
 - Play, pause, resume, and stop.
 - Move with Previous and Next, or with the left and right arrow keys. Space plays or pauses.
 - Change the reading speed. The highlight stays on the word you were hearing.
+- Turn off **Read speaker notes** to hear only what's on the slides. It appears when the deck has notes, works mid-reading, and is remembered next time.
 - Empty slides and empty PDF pages are skipped while reading. A note on the page says so, and reading continues. When you move with Previous and Next while stopped, a picture-only slide is still shown so you can look at it.
 
 ## How slides are drawn

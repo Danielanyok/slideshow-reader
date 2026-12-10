@@ -12,6 +12,7 @@ import demoDeckUrl from '../samples/design-demo.pptx?url';
 const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
 const THUMB_WIDTH = 168;
 const OCR_PREF = 'slideshow-reader:read-pictures';
+const NOTES_PREF = 'slideshow-reader:read-notes';
 const EMU_PER_PX = 9525;
 
 const els = {
@@ -40,6 +41,8 @@ const els = {
   view: document.querySelector('#view'),
   ocr: document.querySelector('#ocr'),
   ocrNote: document.querySelector('#ocr-note'),
+  notes: document.querySelector('#notes'),
+  notesToggle: document.querySelector('#notes-toggle'),
 };
 
 const ui = {
@@ -711,6 +714,8 @@ function settle(deck) {
   engine.load(current()?.words || []);
   els.reader.hidden = false;
   document.body.classList.add('has-deck');
+  els.notesToggle.hidden = !deck.slides.some((slide) => slide.source?.blocks.some((block) => block.role === 'notes'));
+  if (!els.notes.checked && deck.kind === 'pptx') deck.slides.forEach((slide, index) => applyRecognition(deck, index));
   startRecognition(deck);
   fillJumpMenu(deck);
   ui.parts = buildWorkspace(deck);
@@ -1073,7 +1078,7 @@ function applyRecognition(deck, index) {
     const title = lines[0]?.words.map((word) => word.text).join(' ').slice(0, 90) || '';
     Object.assign(slide, { title, recognized: lines.length > 0, ...slideFromLines(lines) });
   } else {
-    Object.assign(slide, deck.compose(slide.number, slide.source, found));
+    Object.assign(slide, deck.compose(slide.number, slide.source, found, { notes: els.notes.checked }));
   }
 }
 
@@ -1157,6 +1162,32 @@ els.ocr.addEventListener('change', () => {
   } else {
     showRecognitionNote(deck);
     reportIfNothingToRead();
+  }
+});
+
+// ---------- speaker notes ----------
+
+els.notes.checked = localStorage.getItem(NOTES_PREF) !== 'off';
+els.notes.addEventListener('change', () => {
+  localStorage.setItem(NOTES_PREF, els.notes.checked ? 'on' : 'off');
+  const deck = ui.deck;
+  if (deck?.kind !== 'pptx') return;
+  const wasPlaying = ui.transport === 'playing';
+  const from = Math.max(0, ui.word);
+  if (ui.transport === 'paused') stop();
+  deck.slides.forEach((slide, index) => {
+    applyRecognition(deck, index);
+    refreshSlide(deck, index);
+  });
+  if (!wasPlaying || ui.waitingIndex === ui.index) return;
+  // Notes come last, so words before them keep their numbers and reading can carry on.
+  renderReadingPanel();
+  const words = current().words;
+  if (from < words.length) {
+    engine.start(words, from);
+  } else {
+    engine.stop();
+    continueAfter();
   }
 });
 

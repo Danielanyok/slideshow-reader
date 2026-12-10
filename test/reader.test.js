@@ -4,7 +4,7 @@ import { DOMParser } from '@xmldom/xmldom';
 import { buildSamplePdf, buildSamplePptx } from '../scripts/fixtures.mjs';
 import { slideFromBlocks } from '../src/model.js';
 import { itemsToWords, linesFromItems, rectToViewport } from '../src/pdf-text.js';
-import { arrangeBlocks, extractPptx } from '../src/pptx.js';
+import { arrangeBlocks, composeSlide, extractPptx } from '../src/pptx.js';
 import { readingOrder } from '../src/reading-order.js';
 import { css, DEFAULT_CLR_MAP, luminance, readClrMap, resolveColorElement } from '../src/pptx-color.js';
 import { isLinePreset, presetPath } from '../src/pptx-geometry.js';
@@ -320,4 +320,14 @@ test('recognized words below the confidence bar are dropped', async () => {
     ] }] }],
   });
   assert.deepEqual(lines.map((line) => line.text), ['Practice a little', 'every day']);
+});
+
+test('speaker notes can be left out of what is read', async () => {
+  const deck = await extractPptx(await buildSamplePptx(), { parseXml });
+  const withNotes = deck.slides[0];
+  const without = composeSlide(withNotes.number, withNotes.source, [], { notes: false });
+  assert.ok(wordsOf(withNotes).includes('Notes.'));
+  assert.deepEqual(wordsOf(without), ['Welcome', 'This', 'deck', 'is', 'read', 'aloud', 'in', 'the', 'browser.']);
+  assert.equal(without.blocks.some((block) => block.role === 'notes'), false);
+  assert.equal(without.title, withNotes.title);
 });

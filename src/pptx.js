@@ -159,9 +159,13 @@ function slideTitle(blocks) {
   return blockText(title).replace(/\s+/g, ' ').trim().slice(0, 90);
 }
 
-/** Build the readable slide from its raw blocks, plus any blocks found later (text in pictures). */
-export function composeSlide(number, source, extra = []) {
-  const ordered = dedupe(arrangeBlocks([...source.blocks, ...extra]));
+/**
+ * Build the readable slide from its raw blocks, plus any blocks found later (text in pictures).
+ * With `notes: false`, speaker notes are left out.
+ */
+export function composeSlide(number, source, extra = [], { notes = true } = {}) {
+  const blocks = [...source.blocks, ...extra].filter((block) => notes || block.role !== 'notes');
+  const ordered = dedupe(arrangeBlocks(blocks));
   return { number, title: slideTitle(ordered), source, ...slideFromBlocks(ordered) };
 }
 
