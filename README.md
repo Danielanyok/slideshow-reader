@@ -13,7 +13,7 @@ npm install
 npm run dev
 ```
 
-Vite prints a local address, usually [http://localhost:5173](http://localhost:5173). Open that in Chrome.
+Vite prints a local address, usually [http://localhost:5173/slideshow-reader/](http://localhost:5173/slideshow-reader/). Open that in Chrome. The `/slideshow-reader/` part matches the GitHub Pages project path.
 
 To serve the built files instead:
 
@@ -26,7 +26,7 @@ Opening `index.html` directly from the file system will not work. The PDF reader
 
 ## Publish on GitHub Pages
 
-The site is static: `npm run build` writes plain files to `dist/`, and asset paths are relative, so it works from any address, including `https://<user>.github.io/<repo>/`.
+The site is static: `npm run build` writes plain files to `dist/`. Vite’s `base` is `/slideshow-reader/`, so scripts, images, and the text-recognition files resolve on the GitHub Pages project address `https://danielanyok.github.io/slideshow-reader/`.
 
 `.github/workflows/pages.yml` tests, builds, and publishes the site on every push to `main`. In the GitHub repository, open **Settings → Pages** and set **Source** to **GitHub Actions** once. After the next push to `main`, or a manual run from the **Actions** tab, the site is live at `https://<user>.github.io/<repo>/`.
 

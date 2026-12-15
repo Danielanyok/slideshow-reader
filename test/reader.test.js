@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DOMParser } from '@xmldom/xmldom';
 import { buildSamplePdf, buildSamplePptx } from '../scripts/fixtures.mjs';
@@ -25,6 +26,34 @@ const parseXml = (xml) => new DOMParser().parseFromString(xml, 'application/xml'
 function wordsOf(slide) {
   return slide.words.map((word) => word.text);
 }
+
+const SITE = 'https://danielanyok.github.io/slideshow-reader/';
+const TITLE = 'Read PowerPoint and PDF slides aloud | Slideshow Reader';
+const DESCRIPTION = 'Open a PowerPoint or PDF in the browser and hear every slide read aloud, with the spoken word highlighted. The file stays on your computer.';
+
+test('home page names one canonical GitHub Pages address', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(TITLE.length >= 30 && TITLE.length <= 60, TITLE.length);
+  assert.ok(DESCRIPTION.length >= 110 && DESCRIPTION.length <= 160, DESCRIPTION.length);
+  assert.equal(html.match(/<title>/g).length, 1);
+  assert.match(html, new RegExp(`<title>${TITLE}</title>`));
+  assert.match(html, new RegExp(`<link rel="canonical" href="${SITE}" />`));
+  assert.match(html, new RegExp(`<meta property="og:url" content="${SITE}" />`));
+  assert.match(html, /<meta name="twitter:card" content="summary_large_image" \/>/);
+  assert.match(html, /<meta property="og:image" content="https:\/\/danielanyok\.github\.io\/slideshow-reader\/og\.jpg" \/>/);
+  assert.match(html, /"@type": "WebApplication"/);
+  assert.match(html, /<h1 id="hero-title">/);
+  assert.match(html, /<h2 class="facts-title">What it reads<\/h2>/);
+  assert.match(html, /alt="A slide being read, with the spoken word highlighted in yellow"/);
+  assert.doesNotMatch(html, /noindex/);
+
+  const robots = readFileSync(new URL('../public/robots.txt', import.meta.url), 'utf8');
+  assert.match(robots, /^User-agent: \*\nAllow: \/\n\nSitemap: https:\/\/danielanyok\.github\.io\/slideshow-reader\/sitemap\.xml\n$/);
+
+  const sitemap = readFileSync(new URL('../public/sitemap.xml', import.meta.url), 'utf8');
+  assert.match(sitemap, /<loc>https:\/\/danielanyok\.github\.io\/slideshow-reader\/<\/loc>/);
+  assert.equal(sitemap.match(/<loc>/g).length, 1);
+});
 
 test('rejects everything except pptx and pdf', () => {
   const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]);

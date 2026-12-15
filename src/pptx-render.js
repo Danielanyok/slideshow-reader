@@ -869,6 +869,11 @@ export async function createPptxRenderer(pkg) {
     node.append(svg);
   }
 
+  function pictureAlt(shape) {
+    const descr = attr(descendants(shape, 'cNvPr')[0], 'descr');
+    return descr ? descr.replace(/\s+/g, ' ').trim() : '';
+  }
+
   function renderPicture(shape, box, chain, env) {
     const node = positioned(box, 'sh sh-pic');
     const blipFill = child(shape, 'blipFill');
@@ -888,7 +893,7 @@ export async function createPptxRenderer(pkg) {
     const line = resolveLine(chain, child(shape, 'style'), env);
     if (line) frame.style.boxShadow = `inset 0 0 0 ${line.width}px ${css(line.color)}`;
     const img = el('img');
-    img.alt = '';
+    img.alt = pictureAlt(shape);
     img.draggable = false;
     const crop = child(blipFill, 'srcRect');
     const l = numAttr(crop, 'l', 0) / 100000;

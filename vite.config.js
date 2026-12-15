@@ -32,7 +32,8 @@ function ocrAssets() {
 }
 
 export default defineConfig({
-  base: './',
+  // Project site on GitHub Pages: https://danielanyok.github.io/slideshow-reader/
+  base: '/slideshow-reader/',
   plugins: [ocrAssets()],
   server: {
     port: 5173,
