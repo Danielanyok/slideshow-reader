@@ -4,7 +4,7 @@ import './styles.css';
 import { createEngine } from './engine.js';
 import { slideFromLines } from './model.js';
 import { canRecognize, pictureCanvas, recognize } from './ocr.js';
-import { linesFromWords, rectToViewport } from './pdf-text.js';
+import { linesFromWords, nearestWordIndex, pdfWordAction, rectToViewport } from './pdf-text.js';
 import { classifyFile } from './validate.js';
 import { defaultVoice, pickVoices, voiceLabel } from './voices.js';
 import demoDeckUrl from '../samples/design-demo.pptx?url';
@@ -51,6 +51,7 @@ const ui = {
   renderer: null,
   index: 0,
   word: -1,
+  startAt: -1,
   transport: 'idle',
   finished: false,
   viewport: null,
@@ -269,6 +270,7 @@ function updateChrome() {
     return node;
   };
   els.keys.replaceChildren(kbd('Space'), ' play or pause ', kbd('←'), ' ', kbd('→'), ` change ${noun}`);
+  if (deck.kind === 'pdf') els.keys.append(' · click a word to start or skip');
   for (const item of els.view.querySelectorAll('.nav-item')) {
     const active = Number(item.dataset.index) === ui.index;
     item.classList.toggle('is-active', active);
@@ -281,7 +283,7 @@ function updateChrome() {
 
 function renderReading(slide) {
   const article = document.createElement('article');
-  article.className = 'reading';
+  article.className = ui.deck?.kind === 'pdf' ? 'reading is-pdf' : 'reading';
   if (slide.empty) {
     const p = document.createElement('p');
     p.className = 'block block-empty';
@@ -316,22 +318,42 @@ function scrollWithin(container, target) {
 
 // ---------- highlight ----------
 
-function paintPdfHighlight(word) {
-  const layer = ui.parts?.highlights;
-  if (!layer) return;
-  layer.replaceChildren();
-  if (!word || !ui.viewport) return;
-  for (const rect of word.rects || []) {
+function appendWordBoxes(layer, word, className) {
+  let first = null;
+  for (const rect of word?.rects || []) {
     if (!rect || rect.width <= 0 || rect.height <= 0) continue;
     const box = rectToViewport(rect, ui.viewport);
+    if (box.width <= 0 || box.height <= 0) continue;
     const mark = document.createElement('div');
-    mark.className = 'page-hl';
+    mark.className = className;
     mark.style.left = `${box.left}px`;
     mark.style.top = `${box.top}px`;
     mark.style.width = `${Math.max(box.width, 2)}px`;
     mark.style.height = `${Math.max(box.height, 2)}px`;
     layer.append(mark);
+    if (!first) first = box;
   }
+  return first;
+}
+
+function paintPdfHighlight(word) {
+  const layer = ui.parts?.highlights;
+  if (!layer) return;
+  layer.replaceChildren();
+  if (!ui.viewport) return;
+  const startWord = ui.startAt >= 0 ? current()?.words[ui.startAt] : null;
+  const startBox = startWord ? appendWordBoxes(layer, startWord, 'page-start') : null;
+  if (word) appendWordBoxes(layer, word, 'page-hl');
+  if (!startBox || !startWord) return;
+  const flag = document.createElement('div');
+  flag.className = 'page-start-flag';
+  flag.textContent = 'Start';
+  flag.style.left = `${startBox.left}px`;
+  const above = startBox.top >= 22;
+  flag.style.top = above ? `${startBox.top - 3}px` : `${startBox.top}px`;
+  if (above) flag.style.transform = 'translateY(-100%)';
+  flag.title = `Reading starts at ${startWord.text}`;
+  layer.append(flag);
 }
 
 function paintSlideHighlight(word) {
@@ -357,6 +379,20 @@ function paintSlideHighlight(word) {
   for (const node of stage.querySelectorAll(`[data-vis="${CSS.escape(word.vis)}"]`)) node.classList.add('is-speaking');
 }
 
+function markStartWord(panel) {
+  if (!panel) return;
+  const previous = panel.querySelector('.word.is-start');
+  if (previous) {
+    previous.classList.remove('is-start');
+    previous.removeAttribute('title');
+  }
+  if (ui.deck?.kind !== 'pdf' || ui.startAt < 0) return;
+  const span = panel.querySelector(`[data-word="${ui.startAt}"]`);
+  if (!span) return;
+  span.classList.add('is-start');
+  span.title = 'Reading starts here';
+}
+
 function setWord(index) {
   const panel = ui.parts?.reading;
   const previous = panel?.querySelector('.word.is-current');
@@ -368,6 +404,7 @@ function setWord(index) {
   const word = index >= 0 ? current()?.words[index] : null;
   if (ui.deck?.kind === 'pdf') paintPdfHighlight(word);
   else paintSlideHighlight(word);
+  markStartWord(panel);
   if (index < 0 || !panel) return;
   const span = panel.querySelector(`[data-word="${index}"]`);
   if (span) {
@@ -639,6 +676,23 @@ function buildWorkspace(deck) {
   reading.className = 'reading-panel';
   reading.setAttribute('aria-label', 'Text being read');
   parts.reading = reading;
+  if (deck.kind === 'pdf') {
+    frame.addEventListener('click', (event) => {
+      const bounds = frame.getBoundingClientRect();
+      const index = nearestWordIndex(
+        current()?.words || [],
+        event.clientX - bounds.left,
+        event.clientY - bounds.top,
+        ui.viewport,
+      );
+      beginAtPdfWord(index);
+    });
+    reading.addEventListener('click', (event) => {
+      const span = event.target.closest?.('[data-word]');
+      if (!span || !reading.contains(span)) return;
+      beginAtPdfWord(Number(span.dataset.word));
+    });
+  }
 
   main.append(wrap, els.toolbar, reading);
   workspace.append(nav, main);
@@ -653,8 +707,8 @@ function renderReadingPanel() {
     const caption = document.createElement('p');
     caption.className = 'text-caption';
     caption.textContent = slide.recognized
-      ? 'This page is an image, so its text was recognized on your device. Some words may be wrong.'
-      : 'Extracted text, so highlighting still works when the page text layer is sparse.';
+      ? 'This page is an image, so its text was recognized on your device. Some words may be wrong. Click a word to start there, or to skip to it while it’s speaking.'
+      : 'Click a word on the page to start there, or to skip to it while it’s speaking. The text below is extracted, so highlighting still works when the page text is sparse.';
     ui.parts.reading.append(caption);
   }
 }
@@ -668,6 +722,10 @@ function renderView() {
     drawPage(slide);
   } else {
     drawPptxSlide(ui.index);
+  }
+  if (ui.deck.kind === 'pdf' && ui.parts.frame) {
+    const pickable = slide.words.some((word) => (word.rects || []).some((rect) => rect?.width > 0 && rect?.height > 0));
+    ui.parts.frame.classList.toggle('is-pickable', pickable);
   }
   ui.parts.reading.scrollTop = 0;
   updateChrome();
@@ -691,6 +749,7 @@ function showSlide(index, { play, skipped }) {
   ui.waitingIndex = -1;
   ui.index = index;
   ui.word = -1;
+  ui.startAt = -1;
   ui.finished = false;
   renderView();
   showSkip(skipped);
@@ -708,6 +767,7 @@ function settle(deck) {
   ui.deck = deck;
   ui.index = 0;
   ui.word = -1;
+  ui.startAt = -1;
   ui.transport = 'idle';
   ui.finished = false;
   ui.stageSize = deck.kind === 'pptx' && ui.renderer ? { w: ui.renderer.width, h: ui.renderer.height } : null;
@@ -816,11 +876,12 @@ function playFromStart() {
   ui.transport = 'playing';
   setMessage('', null);
   updateChrome();
-  speakCurrent();
+  const from = ui.startAt >= 0 && ui.startAt < slide.words.length ? ui.startAt : 0;
+  speakCurrent(from);
 }
 
-/** Read the current slide from the top, first waiting for its pictures to be read if needed. */
-async function speakCurrent() {
+/** Read the current slide from `from`, first waiting for its pictures to be read if needed. */
+async function speakCurrent(from = 0) {
   const slide = current();
   if (!slide) return;
   const token = ++ui.waitToken;
@@ -838,7 +899,35 @@ async function speakCurrent() {
     }
   }
   ui.waitingIndex = -1;
-  engine.start(slide.words, 0);
+  const start = Number.isInteger(from) && from >= 0 && from < slide.words.length ? from : 0;
+  engine.start(slide.words, start);
+}
+
+/**
+ * On a PDF page, a word click starts reading there.
+ * While audio is playing or paused, the same click skips to that word and continues.
+ * The chosen word stays marked so the start stays visible as the highlight moves on.
+ */
+function beginAtPdfWord(index) {
+  const slide = current();
+  if (ui.deck?.kind !== 'pdf' || !slide) return;
+  if (!Number.isInteger(index) || index < 0 || index >= slide.words.length) return;
+  const action = pdfWordAction(ui.transport);
+  ui.startAt = index;
+  setWord(index);
+  if (!canSpeak) {
+    setMessage('This browser can’t speak text aloud. The start is marked on the page.', 'info');
+    updateChrome();
+    return;
+  }
+  ui.waitToken += 1;
+  ui.waitingIndex = -1;
+  ui.finished = false;
+  ui.transport = 'playing';
+  const spoken = slide.words[index].text;
+  setMessage(action === 'skip' ? `Skipped to “${spoken}”.` : `Reading from “${spoken}”.`, 'info');
+  updateChrome();
+  engine.start(slide.words, index);
 }
 
 /** Move on to the next slide with text, or finish. */
@@ -1097,6 +1186,7 @@ function refreshSlide(deck, index) {
   const speaking = (ui.transport === 'playing' || ui.transport === 'paused') && ui.waitingIndex !== index;
   if (speaking) return;
   ui.word = -1;
+  ui.startAt = -1;
   engine.load(slide.words);
   renderReadingPanel();
   if (deck.kind === 'pptx') paintSlideHighlight(null);

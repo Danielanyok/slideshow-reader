@@ -233,3 +233,50 @@ export function rectToViewport(rect, viewport) {
     height: Math.abs(y2 - y1),
   };
 }
+
+function boxHit(box, x, y) {
+  const right = box.left + box.width;
+  const bottom = box.top + box.height;
+  const dx = x < box.left ? box.left - x : x > right ? x - right : 0;
+  const dy = y < box.top ? box.top - y : y > bottom ? y - bottom : 0;
+  return {
+    inside: dx === 0 && dy === 0,
+    edge: Math.hypot(dx, dy),
+    center: Math.hypot(x - (box.left + box.width / 2), y - (box.top + box.height / 2)),
+  };
+}
+
+/**
+ * Word index for a click on the rendered page. A point inside a word wins;
+ * otherwise the nearest word with a box. Coordinates match rectToViewport.
+ * Returns -1 when nothing on the page has a position.
+ */
+export function nearestWordIndex(words, x, y, viewport) {
+  if (!viewport || !Array.isArray(words)) return -1;
+  let best = -1;
+  let bestInside = false;
+  let bestEdge = Infinity;
+  let bestCenter = Infinity;
+  words.forEach((word, index) => {
+    for (const rect of word?.rects || []) {
+      if (!rect || !(rect.width > 0) || !(rect.height > 0)) continue;
+      const box = rectToViewport(rect, viewport);
+      if (!(box.width > 0) || !(box.height > 0)) continue;
+      const hit = boxHit(box, x, y);
+      const better = best < 0 || (hit.inside
+        ? !bestInside || hit.center < bestCenter || (hit.center === bestCenter && index < best)
+        : !bestInside && (hit.edge < bestEdge || (hit.edge === bestEdge && (hit.center < bestCenter || (hit.center === bestCenter && index < best)))));
+      if (!better) continue;
+      best = index;
+      bestInside = hit.inside;
+      bestEdge = hit.edge;
+      bestCenter = hit.center;
+    }
+  });
+  return best;
+}
+
+/** Playing or paused: skip to the word and keep going. Otherwise start there. */
+export function pdfWordAction(transport) {
+  return transport === 'playing' || transport === 'paused' ? 'skip' : 'start';
+}

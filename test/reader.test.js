@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DOMParser } from '@xmldom/xmldom';
 import { buildSamplePdf, buildSamplePptx } from '../scripts/fixtures.mjs';
-import { slideFromBlocks } from '../src/model.js';
-import { itemsToWords, linesFromItems, rectToViewport } from '../src/pdf-text.js';
+import { createEngine } from '../src/engine.js';
+import { slideFromBlocks, slideFromLines } from '../src/model.js';
+import { itemsToWords, linesFromItems, nearestWordIndex, pdfWordAction, rectToViewport } from '../src/pdf-text.js';
 import { arrangeBlocks, composeSlide, extractPptx } from '../src/pptx.js';
 import { readingOrder } from '../src/reading-order.js';
 import { css, DEFAULT_CLR_MAP, luminance, readClrMap, resolveColorElement } from '../src/pptx-color.js';
@@ -349,6 +350,93 @@ test('recognized words below the confidence bar are dropped', async () => {
     ] }] }],
   });
   assert.deepEqual(lines.map((line) => line.text), ['Practice a little', 'every day']);
+});
+
+test('a pdf click starts at that word, and a click while speaking skips there', async () => {
+  const items = [
+    { str: 'Quarterly notes', transform: [28, 0, 0, 28, 72, 720], width: 220, height: 28, hasEOL: true },
+    { str: 'The first', transform: [14, 0, 0, 14, 72, 680], width: 70, height: 14, hasEOL: false },
+    { str: 'page', transform: [14, 0, 0, 14, 150, 680], width: 36, height: 14, hasEOL: true },
+  ];
+  const viewport = { convertToViewportPoint: (x, y) => [x, 1000 - y] };
+  const slide = slideFromLines(linesFromItems(items));
+  const pageIndex = slide.words.findIndex((word) => word.text === 'page');
+  const firstIndex = slide.words.findIndex((word) => word.text === 'first');
+  assert.ok(pageIndex > 0);
+  assert.ok(firstIndex > 0 && firstIndex < pageIndex);
+
+  const boxOf = (index) => rectToViewport(slide.words[index].rects[0], viewport);
+  const pageBox = boxOf(pageIndex);
+  const firstBox = boxOf(firstIndex);
+  const pageClick = nearestWordIndex(
+    slide.words,
+    pageBox.left + pageBox.width / 2,
+    pageBox.top + pageBox.height / 2,
+    viewport,
+  );
+  assert.equal(pageClick, pageIndex);
+  assert.equal(pdfWordAction('idle'), 'start');
+  assert.equal(
+    nearestWordIndex(slide.words, firstBox.left + firstBox.width + 1, firstBox.top + firstBox.height / 2, viewport),
+    firstIndex,
+  );
+  assert.equal(nearestWordIndex([{ text: 'Hi', rects: [] }], 1, 1, viewport), -1);
+  assert.equal(nearestWordIndex(slide.words, 0, 0, null), -1);
+  assert.equal(pdfWordAction('playing'), 'skip');
+  assert.equal(pdfWordAction('paused'), 'skip');
+
+  const spoken = [];
+  const highlights = [];
+  class FakeUtterance {
+    constructor(text) { this.text = text; }
+  }
+  const previousWindow = globalThis.window;
+  const previousUtterance = globalThis.SpeechSynthesisUtterance;
+  globalThis.SpeechSynthesisUtterance = FakeUtterance;
+  globalThis.window = {
+    speechSynthesis: {
+      paused: false,
+      cancel() {},
+      speak(utterance) {
+        spoken.push(utterance.text);
+        queueMicrotask(() => utterance.onstart?.());
+      },
+      resume() {},
+      pause() {},
+    },
+    setTimeout(fn, ms, ...args) { return setTimeout(fn, ms, ...args); },
+    clearTimeout(id) { return clearTimeout(id); },
+  };
+  let engine;
+  try {
+    engine = createEngine({ onWord: (index) => highlights.push(index) });
+    assert.equal(pdfWordAction('idle'), 'start');
+    engine.start(slide.words, pageClick);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(spoken.at(-1), 'page');
+    assert.equal(highlights.at(-1), pageIndex);
+
+    const skipTo = nearestWordIndex(
+      slide.words,
+      firstBox.left + firstBox.width / 2,
+      firstBox.top + firstBox.height / 2,
+      viewport,
+    );
+    assert.equal(pdfWordAction('playing'), 'skip');
+    assert.equal(skipTo, firstIndex);
+    engine.start(slide.words, skipTo);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(spoken.at(-1), 'first page');
+    assert.equal(highlights.at(-1), firstIndex);
+    assert.ok(spoken.at(-1).startsWith('first'));
+    assert.equal(spoken.filter((text) => text === 'The first page').length, 0);
+  } finally {
+    engine?.stop();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+    if (previousUtterance === undefined) delete globalThis.SpeechSynthesisUtterance;
+    else globalThis.SpeechSynthesisUtterance = previousUtterance;
+  }
 });
 
 test('speaker notes can be left out of what is read', async () => {

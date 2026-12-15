@@ -618,6 +618,8 @@ kbd {
   background: white;
 }
 
+.page-frame.is-pickable { cursor: pointer; }
+
 .page-frame canvas { display: block; }
 
 .page-highlights {
@@ -626,11 +628,38 @@ kbd {
   pointer-events: none;
 }
 
-.page-hl {
+.page-hl,
+.page-start,
+.page-start-flag {
   position: absolute;
+}
+
+.page-hl {
+  z-index: 2;
   background: rgba(255, 216, 74, 0.55);
   outline: 2px solid #c99a00;
   border-radius: 2px;
+}
+
+.page-start {
+  z-index: 1;
+  background: rgba(11, 87, 208, 0.16);
+  outline: 3px solid var(--focus);
+  box-shadow: 0 0 0 2px #fff;
+  border-radius: 2px;
+}
+
+.page-start-flag {
+  z-index: 4;
+  background: var(--focus);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.03em;
+  padding: 3px 5px;
+  border-radius: 3px;
+  white-space: nowrap;
 }
 
 .page-fallback {
@@ -705,6 +734,18 @@ kbd {
 }
 
 .word { border-radius: 2px; }
+
+.reading.is-pdf .word { cursor: pointer; }
+
+.reading.is-pdf .word:hover { background: rgba(11, 87, 208, 0.12); }
+
+.word.is-start {
+  box-shadow: inset 0 -3px 0 var(--focus);
+  text-decoration: underline;
+  text-decoration-color: var(--focus);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
 
 .word.is-current {
   background: var(--marker);
